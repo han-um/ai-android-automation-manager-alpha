@@ -16,9 +16,10 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import guides as guides_mod
-from . import cards, schedule, status, steplog
+from . import cards, schedule, single, status, steplog
 from . import store as st
 from .adb import Adb
+from .adb import available as adb_available
 from .agent import LOGIN, kill_leftover
 from .approval import Request
 from .bot import Bot
@@ -68,6 +69,7 @@ class Runner:
         self._report_day: str | None = None
         self._cleanup_day: str | None = None
         self._login_alerted = False
+        self._adb_alerted = False
         self._last_beat = 0.0
 
     # ── 기기와 지침서 ────────────────────────────────────────
@@ -307,6 +309,16 @@ class Runner:
 
     # ── 주기적으로 하는 일 ───────────────────────────────────
     async def _check_devices(self) -> None:
+        if any(s != FAKE for s in self._devices.values()) and not adb_available():
+            if not self._adb_alerted:  # 기기 탓이 아니므로 기기별 '연결 끊김' 대신 이것 하나만 알린다
+                self._adb_alerted = True
+                await self.bot.alert_note(
+                    "⚠️ ADB를 찾을 수 없습니다",
+                    "이 PC에서 adb 명령이 실행되지 않아 기기에 연결할 수 없습니다.\n"
+                    "check.bat을 실행해 안내를 따라 주세요. 고친 뒤에는 start.bat 창을 닫고 다시 실행해야 합니다.",
+                )
+            return
+        self._adb_alerted = False
         for name, serial in list(self._devices.items()):
             ok = True if serial == FAKE else await asyncio.to_thread(self.adb.find, serial) is not None
             before = self.device_state.get(name)
@@ -422,6 +434,9 @@ class Runner:
 
 
 def main() -> None:
+    if not single.acquire("phone-automation-runner"):
+        print("러너가 이미 실행 중입니다.")
+        raise SystemExit(0)
     settings = load_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
