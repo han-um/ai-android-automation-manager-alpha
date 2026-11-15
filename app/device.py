@@ -29,6 +29,7 @@ class Device(Protocol):
     def list_apps(self) -> list[str]: ...
     def current_app(self) -> str: ...
     def wake(self) -> None: ...
+    def close_foreground(self) -> None: ...
 
 
 def _png(img: Image.Image) -> bytes:
@@ -98,6 +99,16 @@ class AdbDevice:
 
     def wake(self) -> None:
         self._call("화면 켜기", self._d.screen_on)
+
+    def close_foreground(self) -> None:
+        """지금 맨 앞에 있는 앱을 종료한다(홈 화면 앱은 제외). 실패한 실행 건의 뒷정리용."""
+        out = self._call(
+            "홈 앱 확인", self._d.shell, "cmd package resolve-activity --brief -c android.intent.category.HOME"
+        ).output
+        launcher = next((ln.split("/")[0].strip() for ln in reversed(out.splitlines()) if "/" in ln), "")
+        current = self.current_app()
+        if current and current != launcher:
+            self.stop_app(current)
 
 
 class FakeDevice:
@@ -198,3 +209,6 @@ class FakeDevice:
 
     def wake(self) -> None:
         pass
+
+    def close_foreground(self) -> None:
+        self._screen, self._stack, self._typed = "home", [], ""
