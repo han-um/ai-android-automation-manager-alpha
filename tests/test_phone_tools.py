@@ -2,6 +2,7 @@
 import json
 
 from app import phone_tools, screen
+from app.approval import PROCEED, RETRY, TEXT, Response
 from app.device import FakeDevice
 from app.phone_tools import PhoneTools
 from app.steplog import StepLog, read_steps
@@ -59,7 +60,7 @@ def test_coordinates_are_scaled_both_ways(tmp_path, monkeypatch):
     assert '"기기 정보"' in t.read_screen("이동 확인")
 
 
-def test_approval_text_blocks_tap_without_approver(tmp_path, monkeypatch):
+def test_approval_text_blocks_tap_when_nobody_can_be_asked(tmp_path, monkeypatch):
     t = make(tmp_path, monkeypatch, approval_texts=["저장"])
     t.device.launch_app("fake.memo")
     listing = t.read_screen("메모 화면")
@@ -72,12 +73,59 @@ def test_approval_text_blocks_tap_without_approver(tmp_path, monkeypatch):
     assert "승인" in t.tap("좌표로 저장", x=x, y=y)
 
 
+def asker(kind, text="", then=None, seen=None):
+    """사람의 응답을 흉내 낸다. then은 '기다리는 동안' 일어나는 일."""
+
+    def ask(question, forced, shot, screen_text):
+        if seen is not None:
+            seen.append((question, forced, shot, screen_text))
+        if then:
+            then()
+        return Response(kind, text)
+
+    return ask
+
+
 def test_approval_text_passes_when_approved(tmp_path, monkeypatch):
-    asked = []
-    t = make(tmp_path, monkeypatch, approval_texts=["저장"], approver=lambda q: asked.append(q) or True)
+    seen = []
+    t = make(tmp_path, monkeypatch, approval_texts=["저장"], asker=asker(PROCEED, seen=seen))
     t.device.launch_app("fake.memo")
     t.tap("저장 누르기", element=index_of("저장", t.read_screen("메모 화면")))
-    assert asked and "저장했습니다" in t.read_screen("저장 확인")
+    assert "저장했습니다" in t.read_screen("저장 확인")
+    question, forced, shot, screen_text = seen[0]
+    assert '"저장"' in question and forced and (tmp_path / shot).exists() and "메모" in screen_text
+
+
+def test_forced_approval_does_not_tap_if_screen_changed_while_waiting(tmp_path, monkeypatch):
+    t = make(tmp_path, monkeypatch, approval_texts=["저장"])
+    t.asker = asker(PROCEED, then=lambda: t.device.type_text("그 사이 바뀜", True))
+    t.device.launch_app("fake.memo")
+    out = t.tap("저장 누르기", element=index_of("저장", t.read_screen("메모 화면")))
+    assert "화면이 달라져 누르지 않았습니다" in out
+    assert "저장했습니다" not in t.read_screen("그대로인지 확인")
+
+
+def test_forced_approval_retry_and_text_do_not_tap(tmp_path, monkeypatch):
+    for kind, text, expect in ((RETRY, "", "처음부터 다시"), (TEXT, "취소 버튼을 눌러", "취소 버튼을 눌러")):
+        t = make(tmp_path / kind, monkeypatch, approval_texts=["저장"], asker=asker(kind, text))
+        t.device.launch_app("fake.memo")
+        out = t.tap("저장 누르기", element=index_of("저장", t.read_screen("메모 화면")))
+        assert "누르지 않았습니다" in out and expect in out
+        assert "저장했습니다" not in t.read_screen("그대로인지 확인")
+
+
+def test_ask_human_responses(tmp_path, monkeypatch):
+    t = make(tmp_path, monkeypatch, asker=asker(PROCEED))
+    assert "승인했습니다" in t.ask_human("저장해도 될까요?")
+    t.asker = asker(PROCEED, then=lambda: t.device.launch_app("fake.settings"))
+    assert "다시 물으세요" in t.ask_human("저장해도 될까요?")
+    t.asker = asker(RETRY)
+    assert "처음부터 다시" in t.ask_human("이 화면이 맞나요?")
+    t.asker = asker(TEXT, "뒤로 가서 다시 해")
+    assert "추가 지시: 뒤로 가서 다시 해" in t.ask_human("이 화면이 맞나요?")
+    t.asker = None
+    assert "물을 수 없습니다" in t.ask_human("?")
+    assert read_steps(tmp_path)[0]["tool"] == "ask_human"
 
 
 def test_type_wait_and_report(tmp_path, monkeypatch):

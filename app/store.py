@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS runs (
 -- 같은 예정 건이 두 번 만들어지지 않게 한다
 CREATE UNIQUE INDEX IF NOT EXISTS one_per_schedule
     ON runs (task, device, date, scheduled, attempt) WHERE scheduled IS NOT NULL;
+-- 디스코드 알림 메시지가 어느 실행 건의 것인지 (답장으로 대상을 찾는 데 쓴다)
+CREATE TABLE IF NOT EXISTS messages (
+    message_id  INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL
+);
 """
 
 
@@ -165,6 +170,18 @@ class Store:
         with self._lock:
             rows = self._db.execute("SELECT * FROM runs WHERE date = ? ORDER BY id", (date,)).fetchall()
         return [self._run(r) for r in rows]
+
+    def find_open(self, task: str, device: str) -> Run | None:
+        return next((r for r in self.open_runs() if r.task == task and r.device == device), None)
+
+    def link_message(self, message_id: int, run_id: int) -> None:
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO messages VALUES (?, ?)", (message_id, run_id))
+
+    def run_for_message(self, message_id: int) -> Run | None:
+        with self._lock:
+            row = self._db.execute("SELECT run_id FROM messages WHERE message_id = ?", (message_id,)).fetchone()
+        return self.get(row["run_id"]) if row else None
 
     def retry_of(self, run_id: int) -> Run | None:
         """이 실행 건의 자동 재시도로 만들어진 실행 건."""

@@ -4,3 +4,5 @@ pillow==13.0.0
 tzdata
 pytest
 pyyaml
+discord.py
+croniter

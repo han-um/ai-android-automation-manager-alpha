@@ -13,9 +13,11 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import approval
 from .phone_tools import RESULT_FILE
 
 REPO = Path(__file__).resolve().parent.parent
@@ -173,14 +175,29 @@ async def run_agent(
 
     timed_out = False
     stderr = ""
+    pumping = asyncio.create_task(pump())
+    active = 0.0  # 실제로 일한 시간. 승인을 기다린 시간은 세지 않는다
+    last = time.monotonic()
     try:
-        stderr = (await asyncio.wait_for(pump(), timeout=time_limit_s)).decode("utf-8", errors="replace")
-    except asyncio.TimeoutError:
-        timed_out = True
+        while True:
+            done, _ = await asyncio.wait({pumping}, timeout=1)
+            if done:
+                stderr = pumping.result().decode("utf-8", errors="replace")
+                break
+            now = time.monotonic()
+            if approval.pending(run_dir) is None:
+                active += now - last
+            last = now
+            if active >= time_limit_s:
+                timed_out = True
+                break
     finally:
         if proc.returncode is None:  # 시간 초과 또는 바깥에서 취소(중단)된 경우
             _kill_tree(proc.pid)
-            await proc.wait()
+        if not pumping.done():
+            pumping.cancel()
+        await asyncio.gather(pumping, return_exceptions=True)
+        await proc.wait()
 
     report_path = run_dir / RESULT_FILE
     if report_path.exists():

@@ -12,8 +12,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from . import approval, screen
 from . import store as st
 from .adb import Adb
+from .phone_tools import is_black
+from .steplog import StepLog
 from .agent import Outcome, run_agent
 from .config import FAKE, Settings
 from .guides import Guide, load_common
@@ -25,7 +28,10 @@ log = logging.getLogger(__name__)
 NOT_CONNECTED = "기기 연결 안 됨"
 PLATFORM_ERROR = "플랫폼 오류"
 
+APPROVAL_POLL_SECONDS = 1.0
+
 OnEnd = Callable[[Run, Run | None], Awaitable[None]]  # (끝난 실행 건, 예약된 자동 재시도 또는 None)
+OnApproval = Callable[[Run, approval.Request, Path], Awaitable[None]]  # (실행 건, 요청, 실행 건 폴더)
 
 
 class Executor:
@@ -36,8 +42,12 @@ class Executor:
         adb: Adb,
         devices: Callable[[], dict[str, str]],
         on_end: OnEnd,
+        on_approval: OnApproval | None = None,
         agent_fn=run_agent,
     ):
+        self.on_approval = on_approval
+        self._pending: dict[int, tuple[approval.Request, asyncio.Future]] = {}
+        self._stop_reason: dict[int, str] = {}
         self.settings = settings
         self.store = store
         self.adb = adb
@@ -58,13 +68,25 @@ class Executor:
         self._tasks[run.id] = task
         task.add_done_callback(lambda _t: self._tasks.pop(run.id, None))
 
-    def stop(self, run_id: int) -> bool:
+    def stop(self, run_id: int, reason: str = "사용자가 중단했습니다.") -> bool:
         """대기, 실행, 승인 대기 중인 실행 건을 중단시킨다."""
         task = self._tasks.get(run_id)
         if task is None or task.done():
             return False
+        self._stop_reason.setdefault(run_id, reason)
         task.cancel()
         return True
+
+    def answer(self, run_id: int, response: approval.Response) -> bool:
+        """승인 대기 중인 실행 건에 사용자의 응답을 전한다. 기다리는 요청이 없으면 False."""
+        entry = self._pending.get(run_id)
+        if entry is None or entry[1].done():
+            return False
+        entry[1].set_result(response)
+        return True
+
+    def awaiting(self, run_id: int) -> bool:
+        return run_id in self._pending
 
     async def drain(self) -> None:
         """대기열이 빌 때까지 기다린다 (시험과 확인용)."""
@@ -89,7 +111,8 @@ class Executor:
             try:
                 outcome = await self._wait_and_run(run, guide)
             except asyncio.CancelledError:
-                run = self.store.set_state(run_id, st.STOPPED, summary="중단했습니다.")
+                reason = self._stop_reason.pop(run_id, "중단했습니다.")
+                run = self.store.set_state(run_id, st.STOPPED, summary=reason)
             except Exception as e:  # noqa: BLE001 - 플랫폼 쪽 오류도 조용히 넘어가지 않게 실패로 남긴다
                 log.exception("실행 건 %s 처리 중 오류", run_id)
                 run = self.store.set_state(
@@ -136,6 +159,7 @@ class Executor:
         s = self.settings
         device = None
         outcome: Outcome | None = None
+        watcher = asyncio.create_task(self._watch_approvals(run, guide))
         try:
             device = await asyncio.to_thread(open_device, spec)
             await asyncio.to_thread(device.wake)
@@ -153,9 +177,41 @@ class Executor:
             )
             return outcome
         finally:
+            watcher.cancel()
             # 끝나면 홈 화면으로. 성공하지 못했으면 쓰던 앱도 닫아 다음 실행이 처음부터 시작하게 한다.
             if device is not None:
-                await asyncio.shield(asyncio.to_thread(_cleanup, device, outcome is not None and outcome.success))
+                ok = outcome is not None and outcome.success
+                await asyncio.shield(asyncio.to_thread(_cleanup, device, ok, self.run_dir(run.id)))
+
+    async def _watch_approvals(self, run: Run, guide: Guide) -> None:
+        """실행 중인 건이 승인을 요청하는지 지켜보다가, 요청이 오면 사람에게 묻고 응답을 전한다."""
+        run_dir = self.run_dir(run.id)
+        minutes = guide.approval_timeout_min or self.settings.approval_timeout_min
+        while True:
+            await asyncio.sleep(APPROVAL_POLL_SECONDS)
+            request = approval.pending(run_dir) if run_dir.exists() else None
+            if request is None:
+                continue
+            future: asyncio.Future = asyncio.get_running_loop().create_future()
+            self._pending[run.id] = (request, future)
+            try:
+                self.store.set_state(run.id, st.APPROVAL)
+                if self.on_approval is not None:
+                    await self.on_approval(self.store.get(run.id), request, run_dir)
+                response = await asyncio.wait_for(future, timeout=minutes * 60)
+            except asyncio.TimeoutError:
+                self.stop(run.id, f"승인 요청에 {minutes:g}분 동안 응답이 없어 중단했습니다.")
+                return
+            except Exception:  # noqa: BLE001 - 물어볼 수 없으면 기다리게 두지 않고 끝낸다
+                log.exception("실행 건 %s 승인 요청 처리 실패", run.id)
+                self.stop(run.id, "승인 요청을 보낼 수 없어 중단했습니다.")
+                return
+            finally:
+                self._pending.pop(run.id, None)
+            if response.kind in (approval.PROCEED, approval.TEXT):
+                self.store.mark_approved(run.id)
+            self.store.set_state(run.id, st.RUNNING)
+            approval.respond(run_dir, request.n, response)
 
     def _schedule_retry(self, run: Run, guide: Guide) -> Run | None:
         retries = self.settings.retries if guide.retries is None else guide.retries
@@ -172,7 +228,25 @@ class Executor:
         return retry
 
 
-def _cleanup(device, success: bool) -> None:
+FINAL_SHOT = "final.jpg"
+FINAL_TEXT = "final.txt"  # 캡처가 검게 나오는 화면이면 캡처 대신 화면 글자를 남긴다
+
+
+def _final_capture(device, run_dir: Path) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    png = device.screenshot()
+    if is_black(png):
+        text = screen.plain_text(screen.parse(device.hierarchy())) or "(읽을 수 있는 글자 없음)"
+        (run_dir / FINAL_TEXT).write_text(text, encoding="utf-8")
+    else:
+        StepLog(run_dir).save_named("final", png)
+
+
+def _cleanup(device, success: bool, run_dir: Path) -> None:
+    try:
+        _final_capture(device, run_dir)
+    except Exception:  # noqa: BLE001
+        log.warning("마지막 화면 캡처 실패", exc_info=True)
     try:
         if not success:
             device.close_foreground()

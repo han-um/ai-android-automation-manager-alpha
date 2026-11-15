@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from pathlib import Path
 import anyio
 from mcp.server.mcpserver import Image, MCPServer
 
+from . import approval
 from .device import KEYS, AdbDevice, Device, FakeDevice
 from .phone_tools import PhoneTools
 from .steplog import StepLog
@@ -82,6 +84,10 @@ def build(tools: PhoneTools) -> MCPServer:
     async def wait_for_change(reason: str, timeout_seconds: float = 30) -> str:
         return await run(tools.wait_for_change, reason, timeout_seconds)
 
+    @server.tool(description="사람에게 묻고 응답이 올 때까지 기다린다(오래 걸릴 수 있다). 지침서의 '승인받을 지점'에 왔을 때, 또는 예상 밖 화면에서 진행 여부를 판단할 수 없을 때 쓴다. question에는 지금 무엇을 하려는지와 무엇을 묻는지를 사람이 화면 캡처와 함께 보고 바로 판단할 수 있게 적는다. 승인받을 동작은 이 도구를 부르기 전에 하지 않는다.")
+    async def ask_human(question: str) -> str:
+        return await run(tools.ask_human, question)
+
     @server.tool(description="작업의 최종 결과를 보고한다. 끝낼 때 반드시 한 번 부른다. success: 성공 기준을 채웠는지, summary: 한 줄 요약, evidence: 그렇게 판단한 근거(화면에서 본 것).")
     async def report_result(success: bool, summary: str, evidence: str) -> str:
         return await run(tools.report_result, success, summary, evidence)
@@ -91,9 +97,10 @@ def build(tools: PhoneTools) -> MCPServer:
 
 def main() -> None:
     device = open_device(os.environ["PHONE_DEVICE"])
-    log = StepLog(Path(os.environ["PHONE_RUN_DIR"]))
+    run_dir = Path(os.environ["PHONE_RUN_DIR"])
     texts = json.loads(os.environ.get("PHONE_APPROVAL_TEXTS") or "[]")
-    build(PhoneTools(device, log, approval_texts=texts)).run("stdio")
+    asker = functools.partial(approval.ask, run_dir)
+    build(PhoneTools(device, StepLog(run_dir), approval_texts=texts, asker=asker)).run("stdio")
 
 
 if __name__ == "__main__":

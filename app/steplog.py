@@ -29,6 +29,12 @@ class StepLog:
         Image.open(io.BytesIO(png)).convert("RGB").save(self.dir / name, format="JPEG", quality=85)
         return name
 
+    def save_named(self, stem: str, png: bytes) -> str:
+        """스텝 번호와 무관한 캡처(승인 요청용 등)를 저장하고 파일 이름을 돌려준다."""
+        name = f"{stem}.jpg"
+        Image.open(io.BytesIO(png)).convert("RGB").save(self.dir / name, format="JPEG", quality=85)
+        return name
+
     def add(
         self,
         tool: str,

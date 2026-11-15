@@ -15,7 +15,7 @@ from typing import Callable
 
 from PIL import Image
 
-from . import screen
+from . import approval, screen
 from .device import KEYS, Device, DeviceError
 from .steplog import StepLog
 
@@ -24,6 +24,9 @@ SETTLE_SECONDS = 0.7  # 조작 뒤 화면이 자리 잡기를 기다리는 시�
 POLL_SECONDS = 0.5
 MAX_WAIT_SECONDS = 900
 RESULT_FILE = "result.json"
+RETRY_INSTRUCTION = (
+    "사용자가 재시도를 선택했습니다. 쓰던 앱을 stop_app으로 종료하고 작업을 처음부터 다시 수행하세요."
+)
 
 
 class ToolError(Exception):
@@ -42,12 +45,14 @@ class PhoneTools:
         device: Device,
         log: StepLog,
         approval_texts: list[str] | None = None,
-        approver: Callable[[str], bool] | None = None,
+        asker: Callable[[str, bool, str | None, str], approval.Response] | None = None,
     ):
         self.device = device
         self.log = log
         self.approval_texts = [t for t in (approval_texts or []) if t.strip()]
-        self.approver = approver  # 강제 승인이 필요할 때 사람에게 묻는 함수 (승인 흐름에서 연결)
+        # 사람에게 묻고 응답을 기다리는 함수: (질문, 강제 여부, 캡처 파일 이름, 화면 글자) -> 응답
+        self.asker = asker
+        self._asked = 0
         self._last: list[screen.Element] = []  # 마지막 화면 읽기에서 보여준 요소들
         w, h = device.size()
         self.scale = min(1.0, IMAGE_LONG_EDGE / max(w, h))
@@ -148,13 +153,57 @@ class PhoneTools:
             return None
         return next((t for t in self.approval_texts if t in target.subtree_text), None)
 
-    def _guard(self, target: screen.Element | None) -> None:
+    def _ask(self, question: str, forced: bool) -> tuple[approval.Response, bool]:
+        """사람에게 묻고 (응답, 기다리는 동안 화면이 달라졌는지)를 돌려준다."""
+        assert self.asker is not None
+        elements = self._elements()
+        before = screen.fingerprint(elements)
+        png = self._capture()
+        self._asked += 1
+        shot = None
+        if png is not None and not is_black(png):
+            shot = self.log.save_named(f"approval_{self._asked:02d}", png)
+        response = self.asker(question, forced, shot, screen.plain_text(elements))
+        return response, screen.fingerprint(self._elements()) != before
+
+    def _guard(self, target: screen.Element | None, reason: str) -> None:
+        """approval_texts에 걸리는 요소는 사람이 '진행'을 눌러야만 누른다."""
         matched = self._needs_approval(target)
         if matched is None:
             return
-        question = f'"{matched}" 문구가 들어간 요소를 누르기 직전입니다.'
-        if self.approver is None or not self.approver(question):
-            raise ToolError(f'"{matched}" 요소는 사람의 승인이 있어야 누를 수 있습니다. 누르지 않았습니다.')
+        refused = f'"{matched}" 문구가 들어간 요소는 사람의 승인이 있어야 누를 수 있습니다. 누르지 않았습니다.'
+        if self.asker is None:
+            raise ToolError(refused)
+        response, changed = self._ask(f'"{matched}" 문구가 들어간 요소를 누르기 직전입니다. (이유: {reason})', True)
+        if response.kind == approval.PROCEED:
+            if changed:
+                raise ToolError(
+                    "승인은 받았지만 기다리는 동안 화면이 달라져 누르지 않았습니다. "
+                    "화면을 다시 읽고 필요하면 다시 시도하세요(다시 승인을 묻습니다)."
+                )
+            return
+        if response.kind == approval.RETRY:
+            raise ToolError("누르지 않았습니다. " + RETRY_INSTRUCTION)
+        raise ToolError(f"누르지 않았습니다. 사용자의 추가 지시: {response.text}")
+
+    def ask_human(self, question: str) -> str:
+        def run() -> str:
+            if self.asker is None:
+                raise ToolError("지금은 사람에게 물을 수 없습니다.")
+            response, changed = self._ask(question, False)
+            note = " 단, 기다리는 동안 화면이 달라졌으니 먼저 화면을 다시 읽으세요." if changed else ""
+            if response.kind == approval.PROCEED:
+                if changed:
+                    return (
+                        "사용자가 진행을 승인했지만, 기다리는 동안 화면이 달라졌습니다. 승인받은 동작을 하지 말고 "
+                        "화면을 다시 읽은 뒤 ask_human으로 다시 물으세요."
+                    )
+                return "사용자가 진행을 승인했습니다. 승인받은 동작만 이어서 하세요."
+            if response.kind == approval.RETRY:
+                return RETRY_INSTRUCTION
+            return f"사용자의 추가 지시: {response.text}\n이 지시에 따라 이어서 진행하세요.{note}"
+
+        return self._step("ask_human", {"question": question}, question, run, acts=False)
 
     def tap(self, reason: str, element: int | None = None, x: float | None = None, y: float | None = None) -> str:
         def run() -> str:
@@ -174,7 +223,7 @@ class PhoneTools:
                 target = screen.hit(now, px, py)
             else:
                 raise ToolError("element 번호 또는 x, y 좌표 중 하나를 주어야 합니다.")
-            self._guard(target)
+            self._guard(target, reason)
             self.device.tap(px, py)
             label = (target.text or target.desc or target.cls) if target else "좌표"
             ax, ay = self._out(px, py)
