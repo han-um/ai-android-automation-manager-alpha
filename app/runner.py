@@ -403,7 +403,13 @@ class Runner:
         await self._load_devices()
         await self.scan_guides(announce=False)
         await self._check_devices()
-        await self.bot.result(*self.status_cards("🟢 러너를 시작했습니다"))
+        # 시작 메시지는 짧게. 자세한 현황은 현황판에 있다
+        connected = sum(1 for ok in self.device_state.values() if ok)
+        await self.bot.result_note(
+            "🟢 러너를 시작했습니다",
+            f"기기 {connected}/{len(self._devices)}대 연결 · 작업 {len(self.guides)}개",
+            cards.GREEN,
+        )
         asyncio.create_task(self._main_loop())
         asyncio.create_task(self._monitor_loop())
         asyncio.create_task(self._dashboard_loop())
