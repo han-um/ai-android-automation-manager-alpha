@@ -144,25 +144,29 @@ class Bot(discord.Client):
         await self.alert(embed, shot, _view(run.id, "go", "redo", "stop"), run.id)
 
     # ── 현황판 ───────────────────────────────────────────────
-    async def update_dashboard(self, embeds: list[discord.Embed]) -> None:
-        """#현황 채널의 메시지 하나를 계속 고쳐 쓴다. 러너가 재시작돼도 같은 메시지를 이어 쓴다."""
+    async def update_dashboard(self, embeds: list[discord.Embed], key: str = "message_id") -> None:
+        """#현황 채널의 메시지를 계속 고쳐 쓴다. 러너가 재시작돼도 같은 메시지를 이어 쓴다.
+
+        key로 메시지를 구분한다: 현황(message_id)과 지침서 목록(guides_message_id).
+        """
         channel = self.get_channel(self.s.dashboard_channel_id)
         if channel is None:
             return
-        message_id = None
+        ids: dict = {}
         if self._board_file.exists():
             try:
-                message_id = json.loads(self._board_file.read_text(encoding="utf-8")).get("message_id")
+                ids = json.loads(self._board_file.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
-                message_id = None
-        if message_id:
+                ids = {}
+        if ids.get(key):
             try:
-                await channel.get_partial_message(message_id).edit(embeds=embeds)  # type: ignore[union-attr]
+                await channel.get_partial_message(ids[key]).edit(embeds=embeds)  # type: ignore[union-attr]
                 return
             except discord.NotFound:
                 pass  # 사용자가 지웠으면 새로 만든다
         message = await channel.send(embeds=embeds, silent=True)  # type: ignore[union-attr]
-        self._board_file.write_text(json.dumps({"message_id": message.id}), encoding="utf-8")
+        ids[key] = message.id
+        self._board_file.write_text(json.dumps(ids), encoding="utf-8")
 
     async def update_log(self, changed: dict[str, discord.Embed], devices: list[str]) -> None:
         """기록 채널: 기기마다 메시지 하나를 두고 계속 고쳐 쓴다. 목록에서 빠진 기기의 메시지는 지운다."""

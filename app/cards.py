@@ -8,7 +8,7 @@ from datetime import date, datetime
 
 import discord
 
-from . import approval, status
+from . import approval, schedule, status
 from . import store as st
 from .store import Run
 
@@ -172,6 +172,32 @@ def status_cards(day: date, rows: list[status.Row], devices: list[status.DeviceV
             _field(rest, f"{view.icon} {view.name} · {view.state}", text or "—")
         out.append(rest)
     return out
+
+
+def guide_list(guides: list, devices: list[str], now: datetime) -> discord.Embed:
+    """현황판의 두 번째 메시지: 켜져 있는 지침서와 그 대상 기기, 반복 주기."""
+    on = sorted((g for g in guides if g.enabled), key=lambda g: schedule.next_time(g.schedule, now))
+    off = sorted(g.name for g in guides if not g.enabled)
+    embed = card(f"🗂 켜져 있는 지침서 · {len(on)}개", "" if on else "켜져 있는 지침서가 없습니다.", BLUE if on else GREY)
+    for g in on[:24]:
+        targets = status.targets(g, devices)
+        nxt = schedule.next_time(g.schedule, now)
+        when = "오늘" if nxt.date() == now.date() else f"{nxt.month}/{nxt.day}"
+        embed.add_field(
+            name=clip(g.name, 250),
+            value=clip(
+                f"🔁 {schedule.describe(g.schedule)}\n"
+                f"📱 {', '.join(targets) if targets else '(대상 기기 없음)'}\n"
+                f"⏭ 다음 {when} {nxt:%H:%M}",
+                1000,
+            ),
+            inline=True,
+        )
+    if len(on) > 24:
+        _field(embed, "그 밖", ", ".join(g.name for g in on[24:]))
+    if off:
+        embed.set_footer(text=clip("꺼져 있음: " + ", ".join(off), 1000))
+    return embed
 
 
 def device_log(name: str, rows: list[status.Row], days: int) -> discord.Embed:
