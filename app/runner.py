@@ -268,7 +268,7 @@ class Runner:
     async def _dashboard_loop(self) -> None:
         """#현황의 현황판을 최신으로 유지한다. 내용이 바뀌면 바로, 안 바뀌어도 1분마다 갱신 시각을 고친다."""
         last, last_at = None, 0.0
-        logs: dict[str, dict] = {}  # 기기 이름 -> 마지막으로 올린 기록 카드
+        logs: dict[str, dict] | None = None  # 기기 이름 -> 마지막으로 올린 기록 카드. None이면 아직 한 번도 안 맞춤
         while True:
             try:
                 key = [e.to_dict() for e in self.status_cards(live=True)[1:]] + [self.status_cards()[0].to_dict()]
@@ -276,9 +276,11 @@ class Runner:
                     await self.bot.update_dashboard(self.status_cards(live=True))
                     last, last_at = key, time.monotonic()
                 # 기록 채널: 내용이 바뀐 기기의 카드만 고친다
+                # 시작 직후에는 한 번 전체를 맞춘다(꺼져 있는 동안 빠진 기기의 메시지를 지우기 위해)
                 current = self.log_cards()
-                changed = {n: e for n, e in current.items() if logs.get(n) != e.to_dict()}
-                if changed or logs.keys() - current.keys():
+                before = logs or {}
+                changed = {n: e for n, e in current.items() if before.get(n) != e.to_dict()}
+                if logs is None or changed or before.keys() - current.keys():
                     await self.bot.update_log(changed, list(current))
                     logs = {n: e.to_dict() for n, e in current.items()}
             except Exception:  # noqa: BLE001
