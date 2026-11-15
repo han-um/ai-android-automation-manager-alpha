@@ -1,7 +1,7 @@
 .venv/
 __pycache__/
 *.pyc
-data/
-config.toml
-devices.toml
-guides/
+/data/
+/config.toml
+/devices.toml
+/guides/
