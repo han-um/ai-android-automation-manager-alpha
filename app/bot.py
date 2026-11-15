@@ -70,6 +70,7 @@ class Bot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self._started = False
         self._board_file = settings.data_dir / "dashboard.json"
+        self._log_file = settings.data_dir / "log_messages.json"
         self._register_commands()
 
     # ── 연결 ─────────────────────────────────────────────────
@@ -160,6 +161,35 @@ class Bot(discord.Client):
                 pass  # 사용자가 지웠으면 새로 만든다
         message = await channel.send(embeds=embeds, silent=True)  # type: ignore[union-attr]
         self._board_file.write_text(json.dumps({"message_id": message.id}), encoding="utf-8")
+
+    async def update_log(self, changed: dict[str, discord.Embed], devices: list[str]) -> None:
+        """기록 채널: 기기마다 메시지 하나를 두고 계속 고쳐 쓴다. 목록에서 빠진 기기의 메시지는 지운다."""
+        channel = self.get_channel(self.s.log_channel_id)
+        if channel is None:
+            return
+        ids: dict[str, int] = {}
+        if self._log_file.exists():
+            try:
+                ids = json.loads(self._log_file.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                ids = {}
+        for name in [n for n in ids if n not in devices]:
+            try:
+                await channel.get_partial_message(ids.pop(name)).delete()  # type: ignore[union-attr]
+            except discord.HTTPException:
+                pass
+        for name in devices:  # 기기 목록 순서대로 만들어 채널에서도 같은 순서로 보이게 한다
+            if name not in changed:
+                continue
+            if name in ids:
+                try:
+                    await channel.get_partial_message(ids[name]).edit(embed=changed[name])  # type: ignore[union-attr]
+                    continue
+                except discord.NotFound:
+                    pass  # 사용자가 지웠으면 새로 만든다
+            message = await channel.send(embed=changed[name], silent=True)  # type: ignore[union-attr]
+            ids[name] = message.id
+        self._log_file.write_text(json.dumps(ids, ensure_ascii=False), encoding="utf-8")
 
     # ── 버튼 ─────────────────────────────────────────────────
     async def on_button(self, interaction: discord.Interaction, action: str, run_id: int) -> None:

@@ -48,13 +48,14 @@ def test_rows_are_built_from_what_should_have_happened(tmp_path):
     # tab은 러너가 꺼져 있어서 기록이 없다
     finish(s, s.create("계산", "tab", date=D), st.STOPPED, "10:01")  # 수동 실행
 
-    rows = status.rows(DAY, at(11, 0), guides, devices, s.on_date(D))
+    rows = status.rows(DAY, at(11, 0), status.expected(DAY, guides, devices), s.on_date(D))
     got = by_label(rows)
     assert (got["버전확인/fold4"].text, got["버전확인/fold4"].kind) == ("✅ 09:08", status.OK)
     assert got["버전확인/s23"].text == "❌ 09:09 실패 → 재시도 ✅ 09:41" and got["버전확인/s23"].kind == status.OK
     assert (got["버전확인/tab"].text, got["버전확인/tab"].kind) == ("⚠️ 실행 안 됨", status.MISSED)
     assert (got["계산/fold4"].text, got["계산/fold4"].kind) == ("⏳ 14:00 예정", status.PENDING)
-    assert got["계산/tab"].text == "⏹ 10:01 중단 (수동)" and got["계산/tab"].kind == status.BAD
+    assert got["계산/tab"].text == "⏹ 10:01 중단" and got["계산/tab"].manual and got["계산/tab"].kind == status.BAD
+    assert all(r.day == DAY for r in rows)
     assert not any(r.task == "꺼둠" for r in rows)
     assert status.counts(rows) == {status.OK: 2, status.BAD: 1, status.ACTIVE: 0, status.PENDING: 1,
                                    status.MISSED: 1, status.SKIP: 0}
@@ -65,7 +66,7 @@ def test_not_run_only_after_grace_and_open_states(tmp_path):
     g = [guide("작업", "0 9 * * *", ["a"])]
 
     def only(now):
-        return status.rows(DAY, now, g, ["a"], s.on_date(D))[0]
+        return status.rows(DAY, now, status.expected(DAY, g, ["a"]), s.on_date(D))[0]
 
     assert only(at(9, 1)).text == "⏳ 09:00 예정"
     assert only(at(9, 3)).text == "⚠️ 실행 안 됨"
@@ -80,9 +81,9 @@ def test_not_run_only_after_grace_and_open_states(tmp_path):
 def test_skipped_and_empty(tmp_path):
     s = Store(tmp_path / "r.db")
     s.create("작업", "a", scheduled="14:00", date=D, state=st.SKIPPED)
-    rows = status.rows(DAY, at(9, 0), [guide("작업", "0 14 * * *", ["a"])], ["a"], s.on_date(D))
+    rows = status.rows(DAY, at(9, 0), [("작업", "a", "14:00")], s.on_date(D))
     assert rows[0].text == "⏭ 건너뜀" and rows[0].kind == status.SKIP
-    assert status.rows(DAY, at(9, 0), [], ["a"], []) == []
+    assert status.rows(DAY, at(9, 0), [], []) == []
 
 
 def test_device_views_show_what_each_device_is_doing(tmp_path):

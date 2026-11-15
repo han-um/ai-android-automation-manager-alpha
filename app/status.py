@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from . import schedule
 from . import store as st
@@ -45,6 +45,8 @@ class Row:
     device: str
     text: str
     kind: str
+    manual: bool = False  # 예정에 없이 /run이나 재시도 버튼으로 실행한 건
+    day: date | None = None
 
 
 @dataclass
@@ -87,7 +89,18 @@ def _chain(runs: list[Run]) -> tuple[str, str]:
     return " → 재시도 ".join(_one(r) for r in runs), _KIND.get(runs[-1].state, ACTIVE)
 
 
-def rows(day: date, now: datetime, guides: list[Guide], devices: list[str], runs: list[Run]) -> list[Row]:
+def expected(day: date, guides: list[Guide], devices: list[str]) -> list[tuple[str, str, str]]:
+    """그날 일어났어야 할 일: (작업, 기기, 예정 시각 HH:MM)의 목록."""
+    out = []
+    for g in guides:
+        if g.enabled:
+            for t in schedule.times_on(g.schedule, day):
+                out.extend((g.name, d, t.strftime("%H:%M")) for d in targets(g, devices))
+    return out
+
+
+def rows(day: date, now: datetime, should: list[tuple[str, str, str]], runs: list[Run]) -> list[Row]:
+    """예정 목록(should)과 그날의 기록(runs)을 대조한 결과."""
     scheduled: dict[tuple[str, str, str], list[Run]] = {}
     manual: dict[int, list[Run]] = {}  # 첫 실행 건 id -> 재시도 포함 묶음
     root: dict[int, int] = {}
@@ -101,20 +114,18 @@ def rows(day: date, now: datetime, guides: list[Guide], devices: list[str], runs
 
     out: list[Row] = []
     seen: set[tuple[str, str, str]] = set()
-    for g in guides:
-        if not g.enabled:
+    for key in should:
+        task, d, hm = key
+        if key in seen:
             continue
-        for t in schedule.times_on(g.schedule, day):
-            hm = t.strftime("%H:%M")
-            for d in targets(g, devices):
-                key = (g.name, d, hm)
-                seen.add(key)
-                if key in scheduled:
-                    out.append(Row(hm, g.name, d, *_chain(scheduled[key])))
-                elif now > t + GRACE:
-                    out.append(Row(hm, g.name, d, "⚠️ 실행 안 됨", MISSED))
-                else:
-                    out.append(Row(hm, g.name, d, f"⏳ {hm} 예정", PENDING))
+        seen.add(key)
+        t = datetime.combine(day, time(int(hm[:2]), int(hm[3:])), tzinfo=st.KST)
+        if key in scheduled:
+            out.append(Row(hm, task, d, *_chain(scheduled[key])))
+        elif now > t + GRACE:
+            out.append(Row(hm, task, d, "⚠️ 실행 안 됨", MISSED))
+        else:
+            out.append(Row(hm, task, d, f"⏳ {hm} 예정", PENDING))
     # 지침서가 바뀌거나 지워져 예정 목록에는 없지만 기록은 있는 건
     for key, chain in scheduled.items():
         if key not in seen:
@@ -122,7 +133,9 @@ def rows(day: date, now: datetime, guides: list[Guide], devices: list[str], runs
     for chain in manual.values():
         first = chain[0]
         text, kind = _chain(chain)
-        out.append(Row(_hm(first.created_at), first.task, first.device, text + " (수동)", kind))
+        out.append(Row(_hm(first.created_at), first.task, first.device, text, kind, manual=True))
+    for r in out:
+        r.day = day
     out.sort(key=lambda r: (r.hm, r.task, r.device))
     return out
 

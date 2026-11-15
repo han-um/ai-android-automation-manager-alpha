@@ -81,7 +81,9 @@ def test_status_cards_are_one_summary_and_one_card_per_device():
         DeviceView("tab", status.OFFLINE),
         DeviceView("fold4", status.IDLE),
     ]
-    summary, s10e, tab, fold4, rest = cards.status_cards(day, rows, devices, st.now())
+    for r in rows:
+        r.day = day
+    summary, s10e, tab, fold4 = cards.status_cards(day, rows, devices, st.now())
     assert summary.title == "📋 11/15 현황" and "갱신" in summary.footer.text and "🟠 승인 대기" in summary.footer.text
     assert {f.name: f.value for f in summary.fields} == {
         "✅ 성공": "**1**", "❌ 실패·중단": "**1**", "▶ 진행 중": "**0**",
@@ -92,7 +94,12 @@ def test_status_cards_are_one_summary_and_one_card_per_device():
     assert fields(s10e)["오늘"] == "`09:07` **버전확인**  ✅ 09:08\n`14:00` **계산**  ⏳ 예정"
     assert tab.title == "🔴 tab · 연결 안 됨" and tab.color.value == cards.RED and tab.description is None
     assert fold4.title == "🟢 fold4 · 쉬는 중" and fields(fold4)["오늘"] == "오늘 예정 없음"
-    assert rest.title == "그 밖" and "버전확인/옛기기" in fields(rest)["기기 목록에 없는 기기"]
+
+    # 현황판은 지금 하는 일만 보여준다: "오늘" 칸이 없고 나머지는 그대로
+    board = cards.status_cards(day, rows, devices, st.now(), with_today=False)
+    assert [e.title for e in board] == [e.title for e in (summary, s10e, tab, fold4)]
+    assert board[1].description == s10e.description and board[0].fields[0].value == "**1**"
+    assert all("오늘" not in fields(e) for e in board[1:])
 
     start = cards.status_cards(day, [], [], None, "🟢 러너를 시작했습니다")
     assert len(start) == 1 and start[0].title == "🟢 러너를 시작했습니다" and "갱신" not in start[0].footer.text
@@ -101,4 +108,25 @@ def test_status_cards_are_one_summary_and_one_card_per_device():
 def test_many_devices_fit_in_ten_cards():
     devices = [DeviceView(f"d{i}", status.IDLE) for i in range(15)]
     out = cards.status_cards(date(2026, 11, 15), [], devices)
-    assert len(out) == 10 and out[-1].title == "그 밖" and len(out[-1].fields) == 7
+    assert len(out) == 10 and out[-1].title == "그 밖의 기기" and len(out[-1].fields) == 7
+
+
+def test_device_log_card_shows_dates():
+    rows = [
+        Row("09:07", "버전확인", "s10e", "❌ 09:09 실패 → 재시도 ✅ 09:41", status.OK, day=date(2026, 11, 14)),
+        Row("09:07", "버전확인", "s10e", "✅ 09:08", status.OK, day=date(2026, 11, 15)),
+        Row("21:40", "계산", "s10e", "⏹ 21:41 중단", status.BAD, manual=True, day=date(2026, 11, 15)),
+        Row("23:30", "계산", "s10e", "⏳ 23:30 예정", status.PENDING, day=date(2026, 11, 15)),
+    ]
+    e = cards.device_log("s10e", rows, 3)
+    assert e.title == "📜 s10e · 최근 3일 기록"
+    assert e.description.splitlines() == [
+        "`11/14 09:07` **버전확인**  ❌ 09:09 실패 → 재시도 ✅ 09:41",
+        "`11/15 09:07` **버전확인**  ✅ 09:08",
+        "`11/15 21:40` **계산** (수동)  ⏹ 21:41 중단",
+        "`11/15 23:30` **계산**  ⏳ 예정",
+    ]
+    empty = cards.device_log("tab", [], 3)
+    assert empty.description == "기록이 없습니다." and empty.color.value == cards.GREY
+    long = cards.device_log("s10e", rows * 100, 3)
+    assert len(long.description) <= 4000 and long.description.startswith("(앞의 ")

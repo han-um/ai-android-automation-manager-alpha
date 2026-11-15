@@ -119,24 +119,30 @@ _DEVICE_COLOR = {
     status.UNKNOWN: GREY,
 }
 _LEGEND = "🟢 쉬는 중  🟡 작업 중  🟠 승인 대기  🔴 연결 안 됨"
-MAX_DEVICE_CARDS = 8  # 메시지 하나에 카드는 10장까지. 요약 한 장과 '그 밖' 한 장을 뺀 수
+MAX_DEVICE_CARDS = 8  # 메시지 하나에 카드는 10장까지. 요약 한 장과 '그 밖의 기기' 한 장을 뺀 수
 
 
-def _today(rows: list[status.Row]) -> str:
-    """기기 하나의 오늘 예정과 결과."""
+def _lines(rows: list[status.Row], with_date: bool, limit: int) -> str:
+    """예정 건을 한 줄씩. 너무 길면 오래된 줄부터 뺀다."""
     lines = []
     for r in rows:
+        when = f"{r.day.month}/{r.day.day} {r.hm}" if with_date else r.hm
         text = "⏳ 예정" if r.kind == status.PENDING else r.text
-        lines.append(f"`{r.hm}` **{r.task}**  {text}")
-    while len("\n".join(lines)) > 950 and len(lines) > 1:  # 칸 하나에 들어가는 글자 수 제한
+        lines.append(f"`{when}` **{r.task}**{' (수동)' if r.manual else ''}  {text}")
+    while len("\n".join(lines)) > limit and len(lines) > 1:
         lines.pop(0)
     hidden = len(rows) - len(lines)
     return (f"(앞의 {hidden}건 생략)\n" if hidden else "") + "\n".join(lines)
 
 
 def status_cards(day: date, rows: list[status.Row], devices: list[status.DeviceView],
-                 updated: datetime | None = None, heading: str | None = None) -> list[discord.Embed]:
-    """현황 카드: 요약 한 장과 기기마다 한 장. 현황판, /status, 일일 보고, 시작 메시지가 같이 쓴다."""
+                 updated: datetime | None = None, heading: str | None = None,
+                 with_today: bool = True) -> list[discord.Embed]:
+    """현황 카드: 요약 한 장과 기기마다 한 장.
+
+    현황판, /status, 일일 보고, 시작 메시지가 같이 쓴다. 현황판은 지금 하는 일만 보여주고(with_today=False),
+    나머지는 그 기기의 오늘 예정과 결과도 함께 보여준다.
+    """
     n = status.counts(rows)
     summary = card(heading or f"📋 {day.month}/{day.day} 현황", color=BLUE)
     for label, key in (("✅ 성공", status.OK), ("❌ 실패·중단", status.BAD), ("▶ 진행 중", status.ACTIVE),
@@ -150,28 +156,25 @@ def status_cards(day: date, rows: list[status.Row], devices: list[status.DeviceV
         summary.description = "등록된 기기가 없습니다."
     out = [summary]
 
-    def fill(embed: discord.Embed, view: status.DeviceView, as_field: bool) -> None:
+    def today(view: status.DeviceView) -> str:
         mine = [r for r in rows if r.device == view.name]
-        today = _today(mine) if mine else "오늘 예정 없음"
-        if as_field:
-            doing = "\n".join(view.doing)
-            _field(embed, f"{view.icon} {view.name} · {view.state}", (doing + "\n" if doing else "") + today)
-        else:
-            embed.description = clip("\n".join(view.doing), 1500) or None
-            _field(embed, "오늘", today)
+        return _lines(mine, False, 950) if mine else "오늘 예정 없음"
 
     for view in devices[:MAX_DEVICE_CARDS]:
-        embed = card(f"{view.icon} {view.name} · {view.state}", color=_DEVICE_COLOR[view.state])
-        fill(embed, view, as_field=False)
+        embed = card(f"{view.icon} {view.name} · {view.state}", "\n".join(view.doing), _DEVICE_COLOR[view.state])
+        if with_today:
+            _field(embed, "오늘", today(view))
         out.append(embed)
-
-    known = {v.name for v in devices}
-    orphans = [r for r in rows if r.device not in known]  # 기기 목록에서 빠진 기기의 기록
-    if len(devices) > MAX_DEVICE_CARDS or orphans:
-        rest = card("그 밖", color=GREY)
-        for view in devices[MAX_DEVICE_CARDS:][:20]:
-            fill(rest, view, as_field=True)
-        if orphans:
-            _field(rest, "기기 목록에 없는 기기", "\n".join(f"`{r.hm}` **{r.task}/{r.device}**  {r.text}" for r in orphans))
+    if len(devices) > MAX_DEVICE_CARDS:
+        rest = card("그 밖의 기기", color=GREY)
+        for view in devices[MAX_DEVICE_CARDS:][:24]:
+            text = "\n".join(view.doing + ([today(view)] if with_today else []))
+            _field(rest, f"{view.icon} {view.name} · {view.state}", text or "—")
         out.append(rest)
     return out
+
+
+def device_log(name: str, rows: list[status.Row], days: int) -> discord.Embed:
+    """기록 채널의 기기 카드: 그 기기의 최근 며칠 기록. 오래된 것이 위, 최근 것이 아래."""
+    body = _lines(rows, True, 3900) if rows else "기록이 없습니다."
+    return card(f"📜 {name} · 최근 {days}일 기록", body, BLUE if rows else GREY)

@@ -51,6 +51,14 @@ CREATE TABLE IF NOT EXISTS messages (
     message_id  INTEGER PRIMARY KEY,
     run_id      INTEGER NOT NULL
 );
+-- 그날 일어났어야 할 일. 지난 날의 기록을 볼 때, 그 뒤에 바뀐 지침서가 아니라 그날의 예정을 기준으로 삼기 위해 남긴다
+CREATE TABLE IF NOT EXISTS expected (
+    date    TEXT NOT NULL,
+    task    TEXT NOT NULL,
+    device  TEXT NOT NULL,
+    hm      TEXT NOT NULL,
+    PRIMARY KEY (date, task, device, hm)
+);
 """
 
 
@@ -173,6 +181,17 @@ class Store:
 
     def find_open(self, task: str, device: str) -> Run | None:
         return next((r for r in self.open_runs() if r.task == task and r.device == device), None)
+
+    def note_expected(self, date: str, items: list[tuple[str, str, str]]) -> None:
+        """그날의 예정 목록 (작업, 기기, HH:MM)을 기록해 둔다. 이미 있는 것은 그대로 둔다."""
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR IGNORE INTO expected VALUES (?, ?, ?, ?)",
+                                 [(date, task, device, hm) for task, device, hm in items])
+
+    def expected_on(self, date: str) -> list[tuple[str, str, str]]:
+        with self._lock:
+            rows = self._db.execute("SELECT task, device, hm FROM expected WHERE date = ?", (date,)).fetchall()
+        return [(r["task"], r["device"], r["hm"]) for r in rows]
 
     def link_message(self, message_id: int, run_id: int) -> None:
         with self._lock, self._db:

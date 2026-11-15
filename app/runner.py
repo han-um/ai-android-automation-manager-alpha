@@ -37,6 +37,7 @@ HEARTBEAT_SECONDS = 300
 KEEP_DAYS = 14  # 스텝 로그와 캡처 보관 기간
 DASHBOARD_POLL_SECONDS = 5
 DASHBOARD_REFRESH_SECONDS = 60
+LOG_DAYS = 3  # 기록 채널에 보여줄 날 수
 RESTARTED = "러너가 재시작되어 중단했습니다."
 DISCONNECTED_HELP = (
     "폰이 켜져 있고 같은 Wi-Fi에 있는지, 개발자 옵션의 무선 디버깅이 켜져 있는지 확인해 주세요.\n"
@@ -237,22 +238,47 @@ class Runner:
     def status_cards(self, heading: str | None = None, live: bool = False):
         """현황 카드. 현황판, /status, 일일 보고, 시작 메시지가 모두 이것을 쓴다."""
         now = st.now()
-        rows = status.rows(now.date(), now, list(self.guides.values()), self.device_names(),
-                           self.store.on_date(now.strftime("%Y-%m-%d")))
+        rows = self._rows(now.date(), now)
         open_runs = self.store.open_runs()
         progress = {r.id: steplog.progress(self.ex.run_dir(r.id)) for r in open_runs if r.state == st.RUNNING}
         devices = status.device_views(self.device_names(), self.device_state, open_runs, progress)
-        return cards.status_cards(now.date(), rows, devices, now if live else None, heading)
+        # 현황판(live)은 지금 하는 일만 보여준다. 기록은 기록 채널에 있다
+        return cards.status_cards(now.date(), rows, devices, now if live else None, heading, with_today=not live)
+
+    def _rows(self, day, now: datetime) -> list[status.Row]:
+        """그날의 예정과 결과. 오늘은 지금의 지침서 기준, 지난 날은 그날 남겨 둔 예정 목록 기준."""
+        key = day.strftime("%Y-%m-%d")
+        if day == now.date():
+            should = status.expected(day, list(self.guides.values()), self.device_names())
+        else:
+            should = self.store.expected_on(key)
+        return status.rows(day, now, should, self.store.on_date(key))
+
+    def log_cards(self) -> dict[str, object]:
+        """기록 채널에 둘 기기별 카드: 최근 며칠의 기록."""
+        now = st.now()
+        rows: list[status.Row] = []
+        for back in range(LOG_DAYS - 1, -1, -1):
+            rows.extend(self._rows(now.date() - timedelta(days=back), now))
+        return {name: cards.device_log(name, [r for r in rows if r.device == name], LOG_DAYS)
+                for name in self.device_names()}
 
     async def _dashboard_loop(self) -> None:
         """#현황의 현황판을 최신으로 유지한다. 내용이 바뀌면 바로, 안 바뀌어도 1분마다 갱신 시각을 고친다."""
         last, last_at = None, 0.0
+        logs: dict[str, dict] = {}  # 기기 이름 -> 마지막으로 올린 기록 카드
         while True:
             try:
-                key = [e.to_dict() for e in self.status_cards()]
+                key = [e.to_dict() for e in self.status_cards(live=True)[1:]] + [self.status_cards()[0].to_dict()]
                 if key != last or time.monotonic() - last_at >= DASHBOARD_REFRESH_SECONDS:
                     await self.bot.update_dashboard(self.status_cards(live=True))
                     last, last_at = key, time.monotonic()
+                # 기록 채널: 내용이 바뀐 기기의 카드만 고친다
+                current = self.log_cards()
+                changed = {n: e for n, e in current.items() if logs.get(n) != e.to_dict()}
+                if changed or logs.keys() - current.keys():
+                    await self.bot.update_log(changed, list(current))
+                    logs = {n: e.to_dict() for n, e in current.items()}
             except Exception:  # noqa: BLE001
                 log.exception("현황판 갱신 오류")
             await asyncio.sleep(DASHBOARD_POLL_SECONDS)
@@ -347,6 +373,10 @@ class Runner:
                 now = st.now()
                 await self._load_devices()
                 await self.scan_guides(announce=True)
+                self.store.note_expected(
+                    now.strftime("%Y-%m-%d"),
+                    status.expected(now.date(), list(self.guides.values()), self.device_names()),
+                )
                 self._launch_due(now)
                 await self._daily_report(now)
                 self._clean_old_logs(now)
