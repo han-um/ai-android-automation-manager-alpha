@@ -111,6 +111,24 @@ def parse(xml: str) -> list[Element]:
     return out
 
 
+def only_display(xml: str, display: str) -> str:
+    """UI 트리에서 그 디스플레이의 창만 남긴다.
+
+    외부 모니터가 연결된 기기는 모든 화면의 창이 한꺼번에 나오고, 창마다 display-id가 붙어 있다.
+    display-id가 없는(구분하지 않는) 기기의 트리는 그대로 돌려준다.
+    """
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return xml
+    others = [node for node in root if node.get("display-id") not in (None, display)]
+    if not others:
+        return xml
+    for node in others:
+        root.remove(node)
+    return ET.tostring(root, encoding="unicode")
+
+
 def visible(elements: list[Element]) -> list[Element]:
     return [e for e in elements if e.shown]
 

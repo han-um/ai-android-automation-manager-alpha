@@ -5,11 +5,42 @@
 from __future__ import annotations
 
 import io
+import re
 from typing import Protocol
 
 from PIL import Image, ImageDraw
 
+from . import screen
+
 KEYS = ("back", "home", "enter", "recent", "delete", "menu", "search", "up", "down", "left", "right")
+_KEYCODES = {
+    "back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "enter": "KEYCODE_ENTER", "recent": "KEYCODE_APP_SWITCH",
+    "delete": "KEYCODE_DEL", "menu": "KEYCODE_MENU", "search": "KEYCODE_SEARCH", "up": "KEYCODE_DPAD_UP",
+    "down": "KEYCODE_DPAD_DOWN", "left": "KEYCODE_DPAD_LEFT", "right": "KEYCODE_DPAD_RIGHT",
+}
+PHONE_DISPLAY = "0"  # 폰 자체의 화면. 외부 모니터(DeX)는 다른 번호를 가진다
+_PACKAGE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
+_FOCUSED = re.compile(r"mFocusedApp=.*?\s([A-Za-z0-9_.]+)/")
+
+
+def _check_package(package: str) -> None:
+    """에이전트가 준 패키지 이름이 기기에서 명령으로 해석되지 않게 형태를 확인한다."""
+    if not _PACKAGE.match(package):
+        raise DeviceError(f"패키지 이름이 올바른 형태가 아닙니다: {package!r}")
+
+
+def focused_app(dump: str, display: str) -> str:
+    """`dumpsys window displays`의 출력에서 그 디스플레이의 맨 앞 앱 패키지를 찾는다. 없으면 빈 문자열."""
+    current = None
+    for line in dump.splitlines():
+        m = re.search(r"Display: mDisplayId=(\d+)", line)
+        if m:
+            current = m.group(1)
+            continue
+        m = _FOCUSED.search(line)
+        if m and current == display:
+            return m.group(1)
+    return ""
 
 
 class DeviceError(Exception):
@@ -57,44 +88,61 @@ class AdbDevice:
         except Exception as e:  # noqa: BLE001
             raise DeviceError(f"{what} 실패: {type(e).__name__}: {e}") from e
 
+    def _shell(self, what: str, command: str) -> str:
+        return self._call(what, self._d.shell, command).output
+
     def size(self) -> tuple[int, int]:
         return tuple(self._call("화면 크기 읽기", self._d.window_size))  # type: ignore[return-value]
 
     def hierarchy(self) -> str:
-        return self._call("화면 읽기", self._d.dump_hierarchy)
+        # 외부 모니터(DeX)가 연결돼 있으면 그쪽 화면의 요소도 함께 나오므로 폰 화면 것만 남긴다
+        return screen.only_display(self._call("화면 읽기", self._d.dump_hierarchy), PHONE_DISPLAY)
 
     def screenshot(self) -> bytes:
         return _png(self._call("화면 캡처", self._d.screenshot))
 
     def tap(self, x: int, y: int) -> None:
-        self._call("탭", self._d.click, x, y)
+        self._shell("탭", f"input -d {PHONE_DISPLAY} tap {int(x)} {int(y)}")
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, seconds: float) -> None:
-        self._call("스와이프", self._d.swipe, x1, y1, x2, y2, duration=seconds)
+        ms = int(seconds * 1000)
+        self._shell("스와이프", f"input -d {PHONE_DISPLAY} swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {ms}")
 
     def type_text(self, text: str, clear: bool) -> None:
         self._call("글자 입력", self._d.send_keys, text, clear=clear)
 
     def key(self, name: str) -> None:
-        self._call("키 입력", self._d.press, name)
+        self._shell("키 입력", f"input -d {PHONE_DISPLAY} keyevent {_KEYCODES[name]}")
 
     def launch_app(self, package: str) -> None:
-        self._call("앱 실행", self._d.app_start, package)
+        _check_package(package)
+        out = self._shell("앱 실행", f"cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {package}")
+        component = next((ln.strip() for ln in reversed(out.splitlines()) if "/" in ln and " " not in ln.strip()), None)
+        if component is None:
+            raise DeviceError(f"앱 실행 실패: 실행할 수 있는 앱이 아닙니다 ({package})")
+        # 외부 모니터가 연결돼 있어도 폰 화면에 띄운다
+        out = self._shell("앱 실행", f"am start --display {PHONE_DISPLAY} -n {component}")
+        if "Error" in out or "Exception" in out:
+            raise DeviceError(f"앱 실행 실패: {out.strip().splitlines()[-1][:200]}")
 
     def stop_app(self, package: str) -> None:
+        _check_package(package)
         self._call("앱 종료", self._d.app_stop, package)
 
     def list_apps(self) -> list[str]:
-        out = self._call(
+        out = self._shell(
             "앱 목록 읽기",
-            self._d.shell,
-            "cmd package query-activities --brief -a android.intent.action.MAIN "
-            "-c android.intent.category.LAUNCHER",
-        ).output
+            "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER",
+        )
         names = {ln.strip().split("/")[0] for ln in out.splitlines() if "/" in ln and " " not in ln.strip()}
         return sorted(names, key=str.lower)
 
     def current_app(self) -> str:
+        """폰 화면의 맨 앞에 있는 앱. (외부 모니터에 떠 있는 앱은 세지 않는다)"""
+        out = self._shell("현재 앱 확인", "dumpsys window displays | grep -E 'Display: mDisplayId=|mFocusedApp='")
+        package = focused_app(out, PHONE_DISPLAY)
+        if package:
+            return package
         return self._call("현재 앱 확인", self._d.app_current).get("package", "")
 
     def wake(self) -> None:
@@ -102,14 +150,11 @@ class AdbDevice:
 
     def close_foreground(self) -> None:
         """지금 맨 앞에 있는 앱을 종료한다(홈 화면 앱은 제외). 실패한 실행 건의 뒷정리용."""
-        out = self._call(
-            "홈 앱 확인", self._d.shell, "cmd package resolve-activity --brief -c android.intent.category.HOME"
-        ).output
+        out = self._shell("홈 앱 확인", "cmd package resolve-activity --brief -c android.intent.category.HOME")
         launcher = next((ln.split("/")[0].strip() for ln in reversed(out.splitlines()) if "/" in ln), "")
         current = self.current_app()
         if current and current != launcher:
             self.stop_app(current)
-
 
 class FakeDevice:
     """실기기 없이 플랫폼 로직을 시험하기 위한 가짜 기기.
