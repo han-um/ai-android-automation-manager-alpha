@@ -1,0 +1,24 @@
+# 설정 파일 예시. 이 파일을 config.toml로 복사한 뒤 값을 채운다.
+# config.toml에는 비밀 값(봇 토큰)이 들어가므로 저장소에 올라가지 않는다.
+
+[discord]
+token = ""               # 디스코드 봇 토큰
+user_id = 0              # 내 디스코드 사용자 ID. 이 사용자의 명령, 버튼, 답장만 받는다
+result_channel_id = 0    # #결과 채널 ID
+alert_channel_id = 0     # #알림 채널 ID
+
+[healthchecks]
+url = ""                 # healthchecks.io의 ping 주소 (https://hc-ping.com/...)
+
+# 아래는 바꾸지 않아도 된다. 적지 않으면 이 값들이 기본값이다.
+[defaults]
+model = "haiku"            # 실행에 쓸 모델. 지침서의 model로 작업별 변경 가능
+retries = 1                # 실패했을 때 자동 재시도 횟수
+retry_delay_min = 30       # 재시도까지 기다리는 시간(분)
+approval_timeout_min = 30  # 승인 요청에 응답이 없으면 중단하기까지의 시간(분)
+time_limit_min = 20        # 실행 제한 시간(분). 승인 대기 시간은 빼고 잰다
+max_parallel = 4           # 동시에 도는 실행 건 수의 상한
+daily_report = "23:00"     # 일일 보고 시각 (한국 시간)
+
+[paths]
+guides = "guides"          # 지침서 폴더

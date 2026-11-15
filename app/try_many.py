@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from .store import Store
 async def main() -> None:
     guide = guides.load(Path(sys.argv[1]))
     settings = load_settings()
+    if os.environ.get("TRY_RETRY_DELAY_MIN"):  # 확인할 때 재시도 대기를 줄이기 위한 것
+        settings.retry_delay_min = int(os.environ["TRY_RETRY_DELAY_MIN"])
     devices = load_devices()
     targets = sys.argv[2:] or (list(devices) if guide.devices == "all" else list(guide.devices))
     store = Store(settings.data_dir / "records.db")
