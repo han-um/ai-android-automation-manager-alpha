@@ -288,6 +288,20 @@ class Bot(discord.Client):
             if not await refuse(interaction):
                 await interaction.response.send_message(embed=cards.card(f"/skip {task}", runner.skip(task, device)))
 
+        @self.tree.command(name="enable", description="작업의 자동 실행(일정)을 켭니다")
+        @app_commands.rename(task="작업")
+        @app_commands.autocomplete(task=tasks)
+        async def enable(interaction: discord.Interaction, task: str):
+            if not await refuse(interaction):
+                await interaction.response.send_message(embed=cards.card(f"/enable {task}", runner.set_enabled(task, True)))
+
+        @self.tree.command(name="disable", description="작업의 자동 실행(일정)을 끕니다. /run으로는 계속 실행할 수 있습니다")
+        @app_commands.rename(task="작업")
+        @app_commands.autocomplete(task=tasks)
+        async def disable(interaction: discord.Interaction, task: str):
+            if not await refuse(interaction):
+                await interaction.response.send_message(embed=cards.card(f"/disable {task}", runner.set_enabled(task, False)))
+
         @self.tree.command(name="pair", description="새 기기를 페어링해 기기 목록에 등록합니다")
         @app_commands.rename(name="이름", pair_address="페어링주소", code="페어링코드", address="연결주소")
         @app_commands.describe(

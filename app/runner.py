@@ -228,6 +228,23 @@ class Runner:
         asyncio.get_running_loop().create_task(self.bot.result_note(f"⏭ {task} 건너뜀", "\n".join(done), cards.GREY))
         return f"오늘 남은 예정 건 {len(done)}개를 건너뜀으로 처리했습니다."
 
+    def set_enabled(self, task: str, enabled: bool) -> str:
+        """작업의 자동 실행을 켜거나 끈다. 지침서 파일의 enabled 줄을 고치는 것과 같다."""
+        guide = self.guides.get(task)
+        if guide is None:
+            return f"`{task}`라는 작업이 없습니다. (있는 작업: {', '.join(self.task_names()) or '없음'})"
+        if guide.enabled == enabled:
+            return f"**{task}**: 이미 {'켜져' if enabled else '꺼져'} 있습니다."
+        try:
+            guides_mod.set_enabled(guide.path, enabled)
+        except (OSError, GuideError) as e:
+            return f"**{task}**: 지침서 파일을 고치지 못했습니다. ({e})"
+        guide.enabled = enabled  # 다음에 폴더를 다시 읽기 전에도 바로 반영되게 한다
+        if not enabled:
+            return f"⏸ **{task}**: 자동 실행을 껐습니다. `/run`으로는 계속 실행할 수 있습니다."
+        nxt = schedule.next_time(guide.schedule, st.now())
+        return f"▶ **{task}**: 자동 실행을 켰습니다. {schedule.describe(guide.schedule)} · 다음 실행 {nxt:%m/%d %H:%M}"
+
     def retry_failed(self, run_id: int) -> str:
         run = self.store.get(run_id)
         if run is None:

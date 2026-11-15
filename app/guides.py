@@ -118,6 +118,32 @@ def load(path: Path) -> Guide:
     return parse(text, Path(path))
 
 
+def set_enabled(path: Path, enabled: bool) -> None:
+    """지침서 파일의 머리말에서 enabled 줄만 고친다. 나머지 내용은 한 글자도 건드리지 않는다.
+
+    켜고 끄는 상태를 파일 한 곳에만 두기 위해서다(명령으로 바꿔도 파일을 열어 보면 그대로 보인다).
+    """
+    path = Path(path)
+    raw = path.read_bytes().decode("utf-8")
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    lines = raw.split(newline)
+    start = next((i for i, ln in enumerate(lines) if ln.lstrip("﻿").strip() == "---"), None)
+    if start is None:
+        raise GuideError("맨 위에 `---`로 시작하는 머리말이 없습니다.")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == "---"), None)
+    if end is None:
+        raise GuideError("머리말을 닫는 두 번째 `---` 줄이 없습니다.")
+    value = f"enabled: {'true' if enabled else 'false'}"
+    for i in range(start + 1, end):
+        if lines[i].split("#", 1)[0].strip().startswith("enabled:"):
+            comment = lines[i].split("#", 1)[1] if "#" in lines[i] else None
+            lines[i] = value + (f"  #{comment}" if comment is not None else "")
+            break
+    else:
+        lines.insert(end, value)
+    path.write_bytes(newline.join(lines).encode("utf-8"))
+
+
 def load_common(folder: Path) -> str:
     """공통 지침서 본문. 파일이 없거나 비어 있으면 빈 문자열."""
     path = Path(folder) / COMMON_FILE
