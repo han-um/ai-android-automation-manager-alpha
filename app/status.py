@@ -1,10 +1,13 @@
-"""현황 표. 일일 보고, /status, 러너 시작 메시지가 모두 이 코드 하나로 만들어진다.
+"""현황 계산. 현황판, /status, 일일 보고, 러너 시작 메시지가 모두 이 코드 하나로 만들어진다.
 
 "일어난 일"이 아니라 "일어났어야 할 일" 기준이다. 지침서의 일정에서 그날의 예정 목록을 뽑고
 기록과 대조해, 예정 시각이 지났는데 기록이 없으면 "실행 안 됨"으로 표시한다.
+
+여기서는 무엇을 보여줄지만 정한다. 카드 모양은 cards.py가 만든다.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from . import schedule
@@ -13,6 +16,13 @@ from .guides import Guide
 from .store import Run
 
 GRACE = timedelta(minutes=2)  # 예정 시각에서 이만큼 지나도 기록이 없으면 "실행 안 됨"
+
+# 예정 건 한 줄의 종류 (요약 숫자를 세는 데 쓴다)
+OK, BAD, ACTIVE, PENDING, MISSED, SKIP = "성공", "실패", "진행 중", "남음", "실행 안 됨", "건너뜀"
+
+# 기기의 지금 상태
+IDLE, WORKING, QUEUED, ASKING, OFFLINE, UNKNOWN = "쉬는 중", "작업 중", "대기 중", "승인 대기", "연결 안 됨", "확인 중"
+DEVICE_ICON = {IDLE: "🟢", WORKING: "🟡", QUEUED: "🟡", ASKING: "🟠", OFFLINE: "🔴", UNKNOWN: "⚪"}
 
 _ICON = {
     st.SUCCESS: "✅",
@@ -23,6 +33,29 @@ _ICON = {
     st.APPROVAL: "⏸",
     st.WAITING: "⏳",
 }
+_KIND = {st.SUCCESS: OK, st.FAILED: BAD, st.STOPPED: BAD, st.SKIPPED: SKIP}
+
+
+@dataclass
+class Row:
+    """오늘의 예정 건(또는 수동 실행 건) 하나."""
+
+    hm: str
+    task: str
+    device: str
+    text: str
+    kind: str
+
+
+@dataclass
+class DeviceView:
+    name: str
+    state: str
+    doing: list[str] = field(default_factory=list)  # 지금 하고 있는 일, 기다리는 일
+
+    @property
+    def icon(self) -> str:
+        return DEVICE_ICON[self.state]
 
 
 def targets(guide: Guide, devices: list[str]) -> list[str]:
@@ -48,13 +81,13 @@ def _one(run: Run) -> str:
     return f"{icon} {run.state}"
 
 
-def _chain(runs: list[Run]) -> str:
-    """한 예정 건과 그 자동 재시도들을 한 줄로."""
+def _chain(runs: list[Run]) -> tuple[str, str]:
+    """한 예정 건과 그 자동 재시도들을 한 줄로. (글, 종류)"""
     runs = sorted(runs, key=lambda r: r.attempt)
-    return " → 재시도 ".join(_one(r) for r in runs)
+    return " → 재시도 ".join(_one(r) for r in runs), _KIND.get(runs[-1].state, ACTIVE)
 
 
-def build(day: date, now: datetime, guides: list[Guide], devices: list[str], runs: list[Run]) -> str:
+def rows(day: date, now: datetime, guides: list[Guide], devices: list[str], runs: list[Run]) -> list[Row]:
     scheduled: dict[tuple[str, str, str], list[Run]] = {}
     manual: dict[int, list[Run]] = {}  # 첫 실행 건 id -> 재시도 포함 묶음
     root: dict[int, int] = {}
@@ -66,7 +99,7 @@ def build(day: date, now: datetime, guides: list[Guide], devices: list[str], run
             root[r.id] = first
             manual.setdefault(first, []).append(r)
 
-    rows: list[tuple[str, str, str]] = []  # (정렬용 시각, 이름, 내용)
+    out: list[Row] = []
     seen: set[tuple[str, str, str]] = set()
     for g in guides:
         if not g.enabled:
@@ -77,52 +110,49 @@ def build(day: date, now: datetime, guides: list[Guide], devices: list[str], run
                 key = (g.name, d, hm)
                 seen.add(key)
                 if key in scheduled:
-                    text = _chain(scheduled[key])
+                    out.append(Row(hm, g.name, d, *_chain(scheduled[key])))
                 elif now > t + GRACE:
-                    text = "⚠️ 실행 안 됨"
+                    out.append(Row(hm, g.name, d, "⚠️ 실행 안 됨", MISSED))
                 else:
-                    text = f"⏳ {hm} 예정"
-                rows.append((hm, f"{g.name}/{d}", text))
+                    out.append(Row(hm, g.name, d, f"⏳ {hm} 예정", PENDING))
     # 지침서가 바뀌거나 지워져 예정 목록에는 없지만 기록은 있는 건
     for key, chain in scheduled.items():
         if key not in seen:
-            rows.append((key[2], f"{key[0]}/{key[1]}", _chain(chain)))
+            out.append(Row(key[2], key[0], key[1], *_chain(chain)))
     for chain in manual.values():
         first = chain[0]
-        rows.append((_hm(first.created_at), f"{first.task}/{first.device}", _chain(chain) + " (수동)"))
-
-    if not rows:
-        return "(오늘 예정된 실행 건이 없습니다)"
-    rows.sort(key=lambda r: (r[0], r[1]))
-    width = max(_width(name) for _, name, _ in rows)
-    lines = [f"{name}{' ' * (width - _width(name))}  {text}" for _, name, text in rows]
-    return "```\n" + "\n".join(lines) + "\n```"
+        text, kind = _chain(chain)
+        out.append(Row(_hm(first.created_at), first.task, first.device, text + " (수동)", kind))
+    out.sort(key=lambda r: (r.hm, r.task, r.device))
+    return out
 
 
-def title(day: date) -> str:
-    return f"📋 {day.month}/{day.day} 현황"
+def counts(all_rows: list[Row]) -> dict[str, int]:
+    return {k: sum(1 for r in all_rows if r.kind == k) for k in (OK, BAD, ACTIVE, PENDING, MISSED, SKIP)}
 
 
-def _width(s: str) -> int:
-    """고정폭 글꼴에서 한글은 두 칸을 차지한다."""
-    return sum(2 if ord(c) > 0x1100 else 1 for c in s)
-
-
-def device_cards(
+def device_views(
     devices: list[str],
-    states: dict[str, bool | None],
+    connected: dict[str, bool | None],
     open_runs: list[Run],
     progress: dict[int, tuple[int, str]],
-) -> list[tuple[str, str]]:
-    """기기별로 지금 무엇을 하고 있는지. (제목, 내용)의 목록.
-
-    progress는 실행 중인 건의 (지금까지의 스텝 수, 마지막 스텝의 이유).
-    """
-    icon = {True: "🟢", False: "🔴", None: "⚪"}
-    cards = []
+) -> list[DeviceView]:
+    """기기별로 지금 무엇을 하고 있는지. progress는 실행 중인 건의 (스텝 수, 마지막 스텝의 이유)."""
+    views = []
     for name in devices:
         mine = sorted((r for r in open_runs if r.device == name), key=lambda r: r.id)
-        lines = []
+        states = {r.state for r in mine}
+        if connected.get(name) is False:
+            state = OFFLINE
+        elif st.APPROVAL in states:
+            state = ASKING
+        elif st.RUNNING in states:
+            state = WORKING
+        elif mine:
+            state = QUEUED
+        else:
+            state = UNKNOWN if connected.get(name) is None else IDLE
+        view = DeviceView(name, state)
         for r in mine:
             again = " (재시도)" if r.attempt > 1 else ""
             if r.state == st.RUNNING:
@@ -136,8 +166,6 @@ def device_cards(
                 line = f"⏳ **{r.task}** 재시도 {_hm(r.not_before)} 예정"
             else:
                 line = f"⏳ **{r.task}**{again} 차례를 기다리는 중"
-            lines.append(line)
-        if not lines:
-            lines.append("연결 안 됨" if states.get(name) is False else "쉬는 중")
-        cards.append((f"{icon[states.get(name)]} {name}", "\n".join(lines)))
-    return cards
+            view.doing.append(line)
+        views.append(view)
+    return views

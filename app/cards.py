@@ -8,13 +8,14 @@ from datetime import date, datetime
 
 import discord
 
-from . import approval
+from . import approval, status
 from . import store as st
 from .store import Run
 
 GREEN = 0x2ECC71
 RED = 0xE74C3C
-ORANGE = 0xF39C12
+ORANGE = 0xE67E22
+YELLOW = 0xF1C40F
 GREY = 0x95A5A6
 BLUE = 0x3498DB
 
@@ -109,12 +110,68 @@ def answered(embed: discord.Embed, answer: str) -> discord.Embed:
     return embed
 
 
-def status(day: date, table: str, devices: list[tuple[str, str]], updated: datetime | None = None,
-           heading: str | None = None) -> list[discord.Embed]:
-    """현황 카드 두 장: 기기별로 지금 하는 일, 오늘의 예정과 결과. 현황판, /status, 일일 보고, 시작 메시지가 같이 쓴다."""
-    now_card = card(heading or f"📋 {day.month}/{day.day} 현황", "" if devices else "등록된 기기가 없습니다.", BLUE)
-    for name, text in devices[:25]:
-        _field(now_card, name, text)
-    today = card("오늘의 예정과 결과", table, BLUE,
-                 f"갱신 {updated:%H:%M:%S} · 이 시각이 멈춰 있으면 러너가 멈춘 것입니다" if updated else None)
-    return [now_card, today]
+_DEVICE_COLOR = {
+    status.IDLE: GREEN,
+    status.WORKING: YELLOW,
+    status.QUEUED: YELLOW,
+    status.ASKING: ORANGE,
+    status.OFFLINE: RED,
+    status.UNKNOWN: GREY,
+}
+_LEGEND = "🟢 쉬는 중  🟡 작업 중  🟠 승인 대기  🔴 연결 안 됨"
+MAX_DEVICE_CARDS = 8  # 메시지 하나에 카드는 10장까지. 요약 한 장과 '그 밖' 한 장을 뺀 수
+
+
+def _today(rows: list[status.Row]) -> str:
+    """기기 하나의 오늘 예정과 결과."""
+    lines = []
+    for r in rows:
+        text = "⏳ 예정" if r.kind == status.PENDING else r.text
+        lines.append(f"`{r.hm}` **{r.task}**  {text}")
+    while len("\n".join(lines)) > 950 and len(lines) > 1:  # 칸 하나에 들어가는 글자 수 제한
+        lines.pop(0)
+    hidden = len(rows) - len(lines)
+    return (f"(앞의 {hidden}건 생략)\n" if hidden else "") + "\n".join(lines)
+
+
+def status_cards(day: date, rows: list[status.Row], devices: list[status.DeviceView],
+                 updated: datetime | None = None, heading: str | None = None) -> list[discord.Embed]:
+    """현황 카드: 요약 한 장과 기기마다 한 장. 현황판, /status, 일일 보고, 시작 메시지가 같이 쓴다."""
+    n = status.counts(rows)
+    summary = card(heading or f"📋 {day.month}/{day.day} 현황", color=BLUE)
+    for label, key in (("✅ 성공", status.OK), ("❌ 실패·중단", status.BAD), ("▶ 진행 중", status.ACTIVE),
+                       ("⏳ 남음", status.PENDING), ("⚠️ 실행 안 됨", status.MISSED), ("⏭ 건너뜀", status.SKIP)):
+        summary.add_field(name=label, value=f"**{n[key]}**", inline=True)
+    foot = _LEGEND
+    if updated:
+        foot += f"\n갱신 {updated:%H:%M:%S} · 이 시각이 멈춰 있으면 러너가 멈춘 것입니다"
+    summary.set_footer(text=foot)
+    if not devices:
+        summary.description = "등록된 기기가 없습니다."
+    out = [summary]
+
+    def fill(embed: discord.Embed, view: status.DeviceView, as_field: bool) -> None:
+        mine = [r for r in rows if r.device == view.name]
+        today = _today(mine) if mine else "오늘 예정 없음"
+        if as_field:
+            doing = "\n".join(view.doing)
+            _field(embed, f"{view.icon} {view.name} · {view.state}", (doing + "\n" if doing else "") + today)
+        else:
+            embed.description = clip("\n".join(view.doing), 1500) or None
+            _field(embed, "오늘", today)
+
+    for view in devices[:MAX_DEVICE_CARDS]:
+        embed = card(f"{view.icon} {view.name} · {view.state}", color=_DEVICE_COLOR[view.state])
+        fill(embed, view, as_field=False)
+        out.append(embed)
+
+    known = {v.name for v in devices}
+    orphans = [r for r in rows if r.device not in known]  # 기기 목록에서 빠진 기기의 기록
+    if len(devices) > MAX_DEVICE_CARDS or orphans:
+        rest = card("그 밖", color=GREY)
+        for view in devices[MAX_DEVICE_CARDS:][:20]:
+            fill(rest, view, as_field=True)
+        if orphans:
+            _field(rest, "기기 목록에 없는 기기", "\n".join(f"`{r.hm}` **{r.task}/{r.device}**  {r.text}" for r in orphans))
+        out.append(rest)
+    return out

@@ -237,12 +237,12 @@ class Runner:
     def status_cards(self, heading: str | None = None, live: bool = False):
         """현황 카드. 현황판, /status, 일일 보고, 시작 메시지가 모두 이것을 쓴다."""
         now = st.now()
-        table = status.build(now.date(), now, list(self.guides.values()), self.device_names(),
-                             self.store.on_date(now.strftime("%Y-%m-%d")))
+        rows = status.rows(now.date(), now, list(self.guides.values()), self.device_names(),
+                           self.store.on_date(now.strftime("%Y-%m-%d")))
         open_runs = self.store.open_runs()
         progress = {r.id: steplog.progress(self.ex.run_dir(r.id)) for r in open_runs if r.state == st.RUNNING}
-        devices = status.device_cards(self.device_names(), self.device_state, open_runs, progress)
-        return cards.status(now.date(), table, devices, now if live else None, heading)
+        devices = status.device_views(self.device_names(), self.device_state, open_runs, progress)
+        return cards.status_cards(now.date(), rows, devices, now if live else None, heading)
 
     async def _dashboard_loop(self) -> None:
         """#현황의 현황판을 최신으로 유지한다. 내용이 바뀌면 바로, 안 바뀌어도 1분마다 갱신 시각을 고친다."""

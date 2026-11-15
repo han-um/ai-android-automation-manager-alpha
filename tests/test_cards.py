@@ -1,8 +1,9 @@
 """메시지 카드의 모양: 어떤 경우에 무엇이 들어가는지."""
 from datetime import date
 
-from app import cards
+from app import cards, status
 from app import store as st
+from app.status import DeviceView, Row
 from app.approval import Request
 from app.store import Store
 
@@ -67,8 +68,37 @@ def test_approval_card_and_answer(tmp_path):
     assert done.color.value == cards.GREY and done.image.url  # 캡처는 그대로 남는다
 
 
-def test_status_cards(tmp_path):
-    a, b = cards.status(date(2026, 11, 15), "```\n표\n```", [("🟢 s10e", "쉬는 중")], st.now())
-    assert a.title == "📋 11/15 현황" and fields(a) == {"🟢 s10e": "쉬는 중"}
-    assert b.description == "```\n표\n```" and "갱신" in b.footer.text
-    assert cards.status(date(2026, 11, 15), "표", [], None, "🟢 러너를 시작했습니다")[0].title == "🟢 러너를 시작했습니다"
+def test_status_cards_are_one_summary_and_one_card_per_device():
+    day = date(2026, 11, 15)
+    rows = [
+        Row("09:07", "버전확인", "s10e", "✅ 09:08", status.OK),
+        Row("14:00", "계산", "s10e", "⏳ 14:00 예정", status.PENDING),
+        Row("09:07", "버전확인", "tab", "⚠️ 실행 안 됨", status.MISSED),
+        Row("09:07", "버전확인", "옛기기", "❌ 09:09 실패", status.BAD),
+    ]
+    devices = [
+        DeviceView("s10e", status.WORKING, ["▶ **계산** 실행 중 · 21:40부터 · 7스텝째"]),
+        DeviceView("tab", status.OFFLINE),
+        DeviceView("fold4", status.IDLE),
+    ]
+    summary, s10e, tab, fold4, rest = cards.status_cards(day, rows, devices, st.now())
+    assert summary.title == "📋 11/15 현황" and "갱신" in summary.footer.text and "🟠 승인 대기" in summary.footer.text
+    assert {f.name: f.value for f in summary.fields} == {
+        "✅ 성공": "**1**", "❌ 실패·중단": "**1**", "▶ 진행 중": "**0**",
+        "⏳ 남음": "**1**", "⚠️ 실행 안 됨": "**1**", "⏭ 건너뜀": "**0**",
+    }
+    assert s10e.title == "🟡 s10e · 작업 중" and s10e.color.value == cards.YELLOW
+    assert s10e.description == "▶ **계산** 실행 중 · 21:40부터 · 7스텝째"
+    assert fields(s10e)["오늘"] == "`09:07` **버전확인**  ✅ 09:08\n`14:00` **계산**  ⏳ 예정"
+    assert tab.title == "🔴 tab · 연결 안 됨" and tab.color.value == cards.RED and tab.description is None
+    assert fold4.title == "🟢 fold4 · 쉬는 중" and fields(fold4)["오늘"] == "오늘 예정 없음"
+    assert rest.title == "그 밖" and "버전확인/옛기기" in fields(rest)["기기 목록에 없는 기기"]
+
+    start = cards.status_cards(day, [], [], None, "🟢 러너를 시작했습니다")
+    assert len(start) == 1 and start[0].title == "🟢 러너를 시작했습니다" and "갱신" not in start[0].footer.text
+
+
+def test_many_devices_fit_in_ten_cards():
+    devices = [DeviceView(f"d{i}", status.IDLE) for i in range(15)]
+    out = cards.status_cards(date(2026, 11, 15), [], devices)
+    assert len(out) == 10 and out[-1].title == "그 밖" and len(out[-1].fields) == 7
