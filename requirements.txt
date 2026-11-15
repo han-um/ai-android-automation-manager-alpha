@@ -3,3 +3,4 @@ mcp==2.3.0
 pillow==13.0.0
 tzdata
 pytest
+pyyaml
