@@ -45,9 +45,8 @@ def test_table_is_built_from_what_should_have_happened(tmp_path):
     finish(s, s.create("계산", "tab", date=d), st.STOPPED, "10:01")  # 수동 실행
 
     text = status.build(DAY, at(11, 0), guides, devices, s.on_date(d))
-    lines = text.splitlines()
-    assert lines[0] == "📋 11/15 현황"
-    body = {ln.split()[0]: ln for ln in lines if "/" in ln and not ln.startswith("📋")}
+    assert status.title(DAY) == "📋 11/15 현황"
+    body = {ln.split()[0]: ln for ln in text.splitlines() if "/" in ln}
     assert body["버전확인/fold4"].endswith("✅ 09:08")
     assert body["버전확인/s23"].endswith("❌ 09:09 실패 → 재시도 ✅ 09:41")
     assert body["버전확인/tab"].endswith("⚠️ 실행 안 됨")
@@ -75,4 +74,25 @@ def test_skipped_and_empty(tmp_path):
     text = status.build(DAY, at(9, 0), [guide("작업", "0 14 * * *", ["a"])], ["a"], s.on_date("2026-11-15"))
     assert "⏭ 건너뜀" in text
     assert "예정된 실행 건이 없습니다" in status.build(DAY, at(9, 0), [], ["a"], [])
-    assert status.devices_line({"a": True, "b": False}) == "기기: 🟢 a  🔴 b"
+
+
+def test_device_cards_show_what_each_device_is_doing(tmp_path):
+    s = Store(tmp_path / "r.db")
+    running = s.create("계산", "a")
+    s.set_state(running.id, st.RUNNING)
+    s.create("버전확인", "a")  # 같은 기기에서 차례를 기다림
+    waiting = s.create("계산", "b")
+    s.set_state(waiting.id, st.APPROVAL)
+    failed = s.create("실패경로", "c")
+    s.set_state(failed.id, st.FAILED)
+    s.create("실패경로", "c", retry_of=s.get(failed.id), not_before=datetime(2099, 1, 1, 21, 55, tzinfo=KST))
+
+    got = dict(status.device_cards(
+        ["a", "b", "c", "d", "e"], {"a": True, "b": True, "c": True, "d": False, "e": True},
+        s.open_runs(), {running.id: (7, "설정 목록을 내리는 중")},
+    ))
+    assert "▶ **계산** 실행 중" in got["🟢 a"] and "7스텝째" in got["🟢 a"] and "└ 설정 목록을 내리는 중" in got["🟢 a"]
+    assert "⏳ **버전확인** 차례를 기다리는 중" in got["🟢 a"]
+    assert got["🟢 b"] == "⏸ **계산** 승인을 기다리는 중"
+    assert got["🟢 c"] == "⏳ **실패경로** 재시도 21:55 예정"
+    assert got["🔴 d"] == "연결 안 됨" and got["🟢 e"] == "쉬는 중"

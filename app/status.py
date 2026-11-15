@@ -91,13 +91,16 @@ def build(day: date, now: datetime, guides: list[Guide], devices: list[str], run
         first = chain[0]
         rows.append((_hm(first.created_at), f"{first.task}/{first.device}", _chain(chain) + " (수동)"))
 
-    title = f"📋 {day.month}/{day.day} 현황"
     if not rows:
-        return f"{title}\n(오늘 예정된 실행 건이 없습니다)"
+        return "(오늘 예정된 실행 건이 없습니다)"
     rows.sort(key=lambda r: (r[0], r[1]))
     width = max(_width(name) for _, name, _ in rows)
     lines = [f"{name}{' ' * (width - _width(name))}  {text}" for _, name, text in rows]
-    return title + "\n```\n" + "\n".join(lines) + "\n```"
+    return "```\n" + "\n".join(lines) + "\n```"
+
+
+def title(day: date) -> str:
+    return f"📋 {day.month}/{day.day} 현황"
 
 
 def _width(s: str) -> int:
@@ -105,8 +108,36 @@ def _width(s: str) -> int:
     return sum(2 if ord(c) > 0x1100 else 1 for c in s)
 
 
-def devices_line(states: dict[str, bool | None]) -> str:
-    if not states:
-        return "기기: (등록된 기기 없음)"
+def device_cards(
+    devices: list[str],
+    states: dict[str, bool | None],
+    open_runs: list[Run],
+    progress: dict[int, tuple[int, str]],
+) -> list[tuple[str, str]]:
+    """기기별로 지금 무엇을 하고 있는지. (제목, 내용)의 목록.
+
+    progress는 실행 중인 건의 (지금까지의 스텝 수, 마지막 스텝의 이유).
+    """
     icon = {True: "🟢", False: "🔴", None: "⚪"}
-    return "기기: " + "  ".join(f"{icon[ok]} {name}" for name, ok in states.items())
+    cards = []
+    for name in devices:
+        mine = sorted((r for r in open_runs if r.device == name), key=lambda r: r.id)
+        lines = []
+        for r in mine:
+            again = " (재시도)" if r.attempt > 1 else ""
+            if r.state == st.RUNNING:
+                n, reason = progress.get(r.id, (0, ""))
+                line = f"▶ **{r.task}**{again} 실행 중 · {_hm(r.started_at)}부터 · {n}스텝째"
+                if reason:
+                    line += f"\n└ {reason[:80]}"
+            elif r.state == st.APPROVAL:
+                line = f"⏸ **{r.task}**{again} 승인을 기다리는 중"
+            elif r.not_before and datetime.fromisoformat(r.not_before) > st.now():
+                line = f"⏳ **{r.task}** 재시도 {_hm(r.not_before)} 예정"
+            else:
+                line = f"⏳ **{r.task}**{again} 차례를 기다리는 중"
+            lines.append(line)
+        if not lines:
+            lines.append("연결 안 됨" if states.get(name) is False else "쉬는 중")
+        cards.append((f"{icon[states.get(name)]} {name}", "\n".join(lines)))
+    return cards

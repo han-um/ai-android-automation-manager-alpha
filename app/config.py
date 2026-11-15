@@ -38,6 +38,7 @@ class Settings:
     user_id: int = 0
     result_channel_id: int = 0
     alert_channel_id: int = 0
+    dashboard_channel_id: int = 0  # 현황판 채널. 0이면 현황판을 쓰지 않는다
     # 외부 감시
     healthchecks_url: str = ""
 
@@ -73,6 +74,7 @@ def load_settings(path: Path = CONFIG_FILE) -> Settings:
     s.user_id = int(dc.get("user_id", 0) or 0)
     s.result_channel_id = int(dc.get("result_channel_id", 0) or 0)
     s.alert_channel_id = int(dc.get("alert_channel_id", 0) or 0)
+    s.dashboard_channel_id = int(dc.get("dashboard_channel_id", 0) or 0)
     s.healthchecks_url = str(_table(data, "healthchecks").get("url", ""))
     return s
 

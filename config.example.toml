@@ -6,6 +6,7 @@ token = ""               # 디스코드 봇 토큰
 user_id = 0              # 내 디스코드 사용자 ID. 이 사용자의 명령, 버튼, 답장만 받는다
 result_channel_id = 0    # #결과 채널 ID
 alert_channel_id = 0     # #알림 채널 ID
+dashboard_channel_id = 0 # #현황 채널 ID. 메시지 하나를 계속 고쳐 쓰는 현황판 (0이면 쓰지 않음)
 
 [healthchecks]
 url = ""                 # healthchecks.io의 ping 주소 (https://hc-ping.com/...)

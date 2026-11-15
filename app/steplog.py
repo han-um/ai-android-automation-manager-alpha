@@ -66,6 +66,15 @@ class StepLog:
         return n
 
 
+def progress(run_dir: Path) -> tuple[int, str]:
+    """(지금까지의 스텝 수, 마지막 스텝의 이유). 현황판에 진행 상황을 보여주는 데 쓴다."""
+    try:
+        steps = read_steps(run_dir)
+    except (OSError, json.JSONDecodeError):  # 쓰는 중인 줄을 읽었을 수 있다
+        return 0, ""
+    return (len(steps), steps[-1].get("reason", "")) if steps else (0, "")
+
+
 def read_steps(run_dir: Path) -> list[dict]:
     path = Path(run_dir) / STEPS_FILE
     if not path.exists():

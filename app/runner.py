@@ -16,12 +16,13 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import guides as guides_mod
-from . import schedule, status
+from . import cards, schedule, status, steplog
 from . import store as st
 from .adb import Adb
 from .agent import LOGIN
 from .approval import Request
-from .bot import USER_STOP, Bot
+from .bot import Bot
+from .cards import USER_STOP
 from .config import FAKE, ConfigError, Settings, add_device, load_devices, load_settings
 from .executor import Executor
 from .guides import COMMON_FILE, Guide, GuideError
@@ -34,7 +35,13 @@ DUE_WINDOW = timedelta(seconds=90)  # 예정 시각에서 이 안에 있을 때�
 MONITOR_SECONDS = 60
 HEARTBEAT_SECONDS = 300
 KEEP_DAYS = 14  # 스텝 로그와 캡처 보관 기간
+DASHBOARD_POLL_SECONDS = 5
+DASHBOARD_REFRESH_SECONDS = 60
 RESTARTED = "러너가 재시작되어 중단했습니다."
+DISCONNECTED_HELP = (
+    "폰이 켜져 있고 같은 Wi-Fi에 있는지, 개발자 옵션의 무선 디버깅이 켜져 있는지 확인해 주세요.\n"
+    "폰을 재부팅했다면 무선 디버깅 스위치를 다시 켜야 합니다. 연결될 때까지 이 기기의 실행 건은 실패합니다."
+)
 
 _ADDRESS = re.compile(r"^\d{1,3}(\.\d{1,3}){3}:\d{2,5}$")
 _CODE = re.compile(r"^\d{6}$")
@@ -83,7 +90,7 @@ class Runner:
         except ConfigError as e:
             if self._devices_error != str(e):  # 같은 오류를 반복해서 알리지 않는다
                 self._devices_error = str(e)
-                await self.bot.alert(f"⚠️ 기기 목록 오류: {e} (고칠 때까지 이전 목록을 씁니다)")
+                await self.bot.alert_note("⚠️ 기기 목록 오류", f"{e}\n고칠 때까지 이전 목록을 씁니다.")
 
     def _validate(self, guide: Guide, names: dict[str, str]) -> None:
         problem = schedule.check(guide.schedule)
@@ -120,7 +127,7 @@ class Runner:
                 self._validate(guide, owner)
             except GuideError as e:
                 if changed:
-                    await self.bot.alert(f"⚠️ 지침서 오류: `{path.name}` — {e}\n고칠 때까지 이 작업은 실행되지 않습니다.")
+                    await self.bot.alert_note(f"⚠️ 지침서 오류: {path.name}", f"{e}\n\n고칠 때까지 이 작업은 실행되지 않습니다. 다른 작업은 영향받지 않습니다.")
                 continue
             good[guide.name] = guide
             owner[guide.name] = path.name
@@ -128,22 +135,25 @@ class Runner:
                 await self.bot.result(self._describe(guide))
         if announce:
             for name in self._seen.keys() - seen.keys():
-                await self.bot.result(f"📄 지침서 삭제됨: `{name}`")
+                await self.bot.result_note(f"📄 지침서 삭제됨: {name}", color=cards.GREY)
         self._seen = seen
         self.guides = good
 
         common = _hash(guides_mod.load_common(folder))
         if self._common is not None and common != self._common:
-            await self.bot.result("📄 공통 지침서가 바뀌었습니다. 다음 실행 건부터 반영됩니다.")
+            await self.bot.result_note("📄 공통 지침서 변경", "다음 실행 건부터 모든 작업에 반영됩니다.")
         self._common = common
 
-    def _describe(self, guide: Guide) -> str:
+    def _describe(self, guide: Guide):
         targets = status.targets(guide, self.device_names())
-        where = ", ".join(targets) or "(대상 기기 없음)"
-        if not guide.enabled:
-            return f"📄 지침서 반영: {guide.name} · 대상 {where} · 꺼져 있음(enabled: false)"
-        nxt = schedule.next_time(guide.schedule, st.now())
-        return f"📄 지침서 반영: {guide.name} · 대상 {where} · 다음 실행 {nxt:%m/%d %H:%M}"
+        embed = cards.card(f"📄 지침서 반영: {guide.name}")
+        embed.add_field(name="대상 기기", value=", ".join(targets) or "(없음)", inline=True)
+        if guide.enabled:
+            nxt = schedule.next_time(guide.schedule, st.now())
+            embed.add_field(name="다음 실행", value=f"{nxt:%m/%d %H:%M}", inline=True)
+        else:
+            embed.add_field(name="다음 실행", value="꺼져 있음 (enabled: false)", inline=True)
+        return embed
 
     # ── 실행 건 종료와 승인 요청 ─────────────────────────────
     async def _on_end(self, run: Run, retry: Run | None) -> None:
@@ -151,9 +161,9 @@ class Runner:
         if run.failure == LOGIN:
             if not self._login_alerted:
                 self._login_alerted = True
-                await self.bot.alert(
-                    "🔑 Claude Code 로그인이 만료됐습니다. PC에서 `claude auth login`을 실행해 다시 로그인해 주세요. "
-                    "로그인할 때까지 모든 실행 건이 실패합니다."
+                await self.bot.alert_note(
+                    "🔑 Claude Code 로그인 만료",
+                    "PC에서 `claude auth login`을 실행해 다시 로그인해 주세요.\n로그인할 때까지 모든 실행 건이 실패합니다.",
                 )
         elif run.state == st.SUCCESS:
             self._login_alerted = False
@@ -212,7 +222,7 @@ class Runner:
                     done.append(f"⏭ {task}/{d} {t:%H:%M} 건너뜀")
         if not done:
             return f"{task}: 오늘 남은 예정 건이 없습니다."
-        asyncio.get_running_loop().create_task(self.bot.result("\n".join(done)))
+        asyncio.get_running_loop().create_task(self.bot.result_note(f"⏭ {task} 건너뜀", "\n".join(done), cards.GREY))
         return f"오늘 남은 예정 건 {len(done)}개를 건너뜀으로 처리했습니다."
 
     def retry_failed(self, run_id: int) -> str:
@@ -224,11 +234,28 @@ class Runner:
             return f"`{run.task}` 지침서가 지금은 없어서 다시 실행할 수 없습니다."
         return self.run_now(run.task, run.device)
 
-    def status_text(self) -> str:
+    def status_cards(self, heading: str | None = None, live: bool = False):
+        """현황 카드. 현황판, /status, 일일 보고, 시작 메시지가 모두 이것을 쓴다."""
         now = st.now()
         table = status.build(now.date(), now, list(self.guides.values()), self.device_names(),
                              self.store.on_date(now.strftime("%Y-%m-%d")))
-        return table + "\n" + status.devices_line(self.device_state)
+        open_runs = self.store.open_runs()
+        progress = {r.id: steplog.progress(self.ex.run_dir(r.id)) for r in open_runs if r.state == st.RUNNING}
+        devices = status.device_cards(self.device_names(), self.device_state, open_runs, progress)
+        return cards.status(now.date(), table, devices, now if live else None, heading)
+
+    async def _dashboard_loop(self) -> None:
+        """#현황의 현황판을 최신으로 유지한다. 내용이 바뀌면 바로, 안 바뀌어도 1분마다 갱신 시각을 고친다."""
+        last, last_at = None, 0.0
+        while True:
+            try:
+                key = [e.to_dict() for e in self.status_cards()]
+                if key != last or time.monotonic() - last_at >= DASHBOARD_REFRESH_SECONDS:
+                    await self.bot.update_dashboard(self.status_cards(live=True))
+                    last, last_at = key, time.monotonic()
+            except Exception:  # noqa: BLE001
+                log.exception("현황판 갱신 오류")
+            await asyncio.sleep(DASHBOARD_POLL_SECONDS)
 
     async def pair(self, name: str, pair_address: str, code: str, address: str) -> str:
         name, pair_address, code, address = (v.strip() for v in (name, pair_address, code, address))
@@ -259,11 +286,11 @@ class Runner:
             before = self.device_state.get(name)
             self.device_state[name] = ok
             if before is True and not ok:
-                await self.bot.alert(f"🔴 기기 연결 끊김: {name}. 폰이 켜져 있고 무선 디버깅이 켜져 있는지 확인해 주세요.")
+                await self.bot.alert_note(f"🔴 기기 연결 끊김: {name}", DISCONNECTED_HELP)
             elif before is False and ok:
-                await self.bot.alert(f"🟢 기기 연결 복구: {name}")
+                await self.bot.alert_note(f"🟢 기기 연결 복구: {name}", color=cards.GREEN)
             elif before is None and not ok:
-                await self.bot.alert(f"🔴 기기 연결 안 됨: {name}. 폰이 켜져 있고 무선 디버깅이 켜져 있는지 확인해 주세요.")
+                await self.bot.alert_note(f"🔴 기기 연결 안 됨: {name}", DISCONNECTED_HELP)
         for gone in self.device_state.keys() - self._devices.keys():
             del self.device_state[gone]
 
@@ -286,7 +313,7 @@ class Runner:
         at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if self._report_day != today and timedelta(0) <= now - at < DUE_WINDOW:
             self._report_day = today
-            await self.bot.result(self.status_text())
+            await self.bot.result(*self.status_cards(f"📋 {now.month}/{now.day} 일일 보고"))
 
     def _clean_old_logs(self, now: datetime) -> None:
         """오래된 스텝 로그와 캡처를 지운다. 실행 건 기록 자체(한 줄 요약)는 지우지 않는다."""
@@ -346,9 +373,10 @@ class Runner:
         await self._load_devices()
         await self.scan_guides(announce=False)
         await self._check_devices()
-        await self.bot.result("🟢 러너를 시작했습니다.\n" + self.status_text())
+        await self.bot.result(*self.status_cards("🟢 러너를 시작했습니다"))
         asyncio.create_task(self._main_loop())
         asyncio.create_task(self._monitor_loop())
+        asyncio.create_task(self._dashboard_loop())
 
     async def run(self) -> None:
         await self.bot.start(self.s.discord_token)
