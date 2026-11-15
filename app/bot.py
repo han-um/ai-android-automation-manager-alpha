@@ -94,12 +94,14 @@ class Bot(discord.Client):
     async def result(self, *embeds: discord.Embed) -> None:
         """#결과: 멘션 없이, 알림 소리 없이."""
         channel = self.get_channel(self.s.result_channel_id)
+        log.info("#결과: %s", " / ".join(e.title or "" for e in embeds))
         await channel.send(embeds=list(embeds), silent=True)  # type: ignore[union-attr]
 
     async def alert(self, embed: discord.Embed, shot: Path | None = None, view: discord.ui.View | None = None,
                     run_id: int | None = None) -> None:
         """#알림: 사용자 멘션. 멘션은 카드 밖에 있어야 알림이 울린다."""
         channel = self.get_channel(self.s.alert_channel_id)
+        log.info("#알림: %s — %s", embed.title, (embed.description or "").replace("\n", " ")[:120])
         kwargs: dict = {"embed": embed}
         if shot is not None:
             kwargs["file"] = discord.File(shot, filename=cards.SHOT_NAME)
