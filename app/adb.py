@@ -3,7 +3,7 @@
 무선 디버깅의 포트는 재부팅하면 바뀌므로 주소를 설정에 적어 두지 않는다. 찾는 순서:
   1. 이미 연결된 기기 중 고유번호가 같은 것
   2. 같은 Wi-Fi에서 자동 발견(mDNS)된 주소
-  3. 마지막으로 연결됐던 주소
+  3. 마지막으로 연결됐던 주소 (폰이 잠들면 자동 발견이 끊기지만 포트는 그대로다)
 """
 from __future__ import annotations
 
@@ -69,7 +69,10 @@ class Adb:
                 self._last = {}
 
     def _remember(self, serial: str, address: str) -> None:
-        if self._last.get(serial) != address:
+        """마지막 주소는 ip:port로만 적어 둔다. 자동 발견 이름은 발견이 끊기면 쓸 수 없기 때문이다."""
+        if not _ADDR.fullmatch(address):
+            address = next(iter(_discovered(serial)), "")
+        if address and self._last.get(serial) != address:
             self._last[serial] = address
             self._state_file.parent.mkdir(parents=True, exist_ok=True)
             self._state_file.write_text(json.dumps(self._last, indent=2), encoding="utf-8")
@@ -80,14 +83,15 @@ class Adb:
 
     def find(self, serial: str) -> str | None:
         """연결된 주소를 돌려준다. 못 찾으면 None. (수 초 걸릴 수 있어 별도 스레드에서 부른다)"""
-        for name in _online():
-            if name.startswith(f"adb-{serial}-") or name == self._last.get(serial) or _serial_of(name) == serial:
-                if _serial_of(name) == serial:
-                    self._remember(serial, name)
-                    return name
+        # ip:port로 연결된 것을 먼저 본다 (같은 기기가 자동 발견 이름으로도 함께 나온다).
+        for name in sorted(_online(), key=lambda n: not _ADDR.fullmatch(n)):
+            if _serial_of(name) == serial:
+                self._remember(serial, name)
+                return name
         candidates = _discovered(serial)
-        if self._last.get(serial):
-            candidates.append(self._last[serial])
+        last = self._last.get(serial, "")
+        if _ADDR.fullmatch(last):
+            candidates.append(last)
         for address in dict.fromkeys(candidates):
             if self._try(serial, address):
                 self._remember(serial, address)
