@@ -95,7 +95,31 @@ def build(tools: PhoneTools) -> MCPServer:
     return server
 
 
+def _exit_when_runner_dies(pid: int) -> None:
+    """러너가 죽으면 이 서버도 끝낸다. 주인 없는 에이전트가 폰을 계속 조작하지 않게 하기 위해서다."""
+    import ctypes
+    import threading
+    import time
+
+    SYNCHRONIZE, WAIT_TIMEOUT = 0x00100000, 0x102
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+    if not handle:  # 이미 없다
+        os._exit(1)
+
+    def watch() -> None:
+        while kernel32.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT:
+            time.sleep(2)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def main() -> None:
+    if os.environ.get("PHONE_RUNNER_PID"):
+        _exit_when_runner_dies(int(os.environ["PHONE_RUNNER_PID"]))
     device = open_device(os.environ["PHONE_DEVICE"])
     run_dir = Path(os.environ["PHONE_RUN_DIR"])
     texts = json.loads(os.environ.get("PHONE_APPROVAL_TEXTS") or "[]")

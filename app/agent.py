@@ -23,6 +23,7 @@ from .phone_tools import RESULT_FILE
 REPO = Path(__file__).resolve().parent.parent
 RULES_FILE = Path(__file__).with_name("platform_rules.md")
 STREAM_FILE = "agent.jsonl"
+PID_FILE = "agent.pid"
 SERVER_NAME = "phone"
 
 # 실패 종류
@@ -63,6 +64,7 @@ def _write_mcp_config(run_dir: Path, device_spec: str, approval_texts: list[str]
                     "PHONE_DEVICE": device_spec,
                     "PHONE_RUN_DIR": str(run_dir),
                     "PHONE_APPROVAL_TEXTS": json.dumps(approval_texts, ensure_ascii=False),
+                    "PHONE_RUNNER_PID": str(os.getpid()),  # 러너가 죽으면 도구 서버도 스스로 끝난다
                     "PYTHONPATH": str(REPO),
                     "PYTHONUTF8": "1",
                 },
@@ -99,6 +101,21 @@ def _env() -> dict[str, str]:
 
 def _kill_tree(pid: int) -> None:
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+
+
+def kill_leftover(run_dir: Path) -> bool:
+    """러너가 비정상 종료했을 때 남은 에이전트 프로세스를 끝낸다. 끝낸 것이 있으면 True."""
+    try:
+        pid = int((Path(run_dir) / PID_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    listing = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=False
+    ).stdout.lower()
+    if "claude" not in listing:  # 이미 끝났거나, 같은 번호를 다른 프로그램이 쓰고 있다
+        return False
+    _kill_tree(pid)
+    return True
 
 
 def _classify(stream: list[dict], raw_tail: str, stderr: str) -> str | None:
@@ -150,6 +167,7 @@ async def run_agent(
         env=_env(),
         limit=64 * 1024 * 1024,  # 캡처 이미지가 실린 줄은 매우 길다
     )
+    (run_dir / PID_FILE).write_text(str(proc.pid), encoding="utf-8")
     prompt = build_prompt(common, guide_body, device_name).encode("utf-8")
     stream: list[dict] = []
     raw_tail = ""

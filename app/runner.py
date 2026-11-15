@@ -19,7 +19,7 @@ from . import guides as guides_mod
 from . import cards, schedule, status, steplog
 from . import store as st
 from .adb import Adb
-from .agent import LOGIN
+from .agent import LOGIN, kill_leftover
 from .approval import Request
 from .bot import Bot
 from .cards import USER_STOP
@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 TICK_SECONDS = 15
 DUE_WINDOW = timedelta(seconds=90)  # 예정 시각에서 이 안에 있을 때만 실행한다. 놓친 건은 보충하지 않는다
 MONITOR_SECONDS = 60
-HEARTBEAT_SECONDS = 300
+HEARTBEAT_SECONDS = 1800  # 외부 감시 신호 간격. healthchecks.io 쪽 주기는 이보다 길게 잡는다
 KEEP_DAYS = 14  # 스텝 로그와 캡처 보관 기간
 DASHBOARD_POLL_SECONDS = 5
 DASHBOARD_REFRESH_SECONDS = 60
@@ -362,8 +362,9 @@ class Runner:
         def ping() -> None:
             try:
                 urllib.request.urlopen(self.s.healthchecks_url, timeout=10).close()
-            except OSError:
-                log.warning("외부 감시 신호 전송 실패", exc_info=True)
+                log.info("외부 감시 신호를 보냈습니다")
+            except OSError as e:
+                log.warning("외부 감시 신호 전송 실패: %s", e)
 
         asyncio.get_running_loop().run_in_executor(None, ping)
 
@@ -398,6 +399,8 @@ class Runner:
         """디스코드에 연결된 뒤 한 번 불린다."""
         # 지난번에 끝내지 못한 실행 건은 이어서 하지 않고 모두 중단으로 정리한다
         for run in self.store.open_runs():
+            if await asyncio.to_thread(kill_leftover, self.ex.run_dir(run.id)):
+                log.warning("실행 건 %s의 남은 에이전트 프로세스를 끝냈습니다", run.id)
             run = self.store.set_state(run.id, st.STOPPED, summary=RESTARTED)
             await self.bot.send_run_end(run, None, self.ex.run_dir(run.id))
         await self._load_devices()
