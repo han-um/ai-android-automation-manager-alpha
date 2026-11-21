@@ -32,7 +32,7 @@ from .store import Run, Store
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 15
-DUE_WINDOW = timedelta(seconds=90)  # 예정 시각에서 이 안에 있을 때만 실행한다. 놓친 건은 보충하지 않는다
+DUE_WINDOW = timedelta(seconds=90)  # 예정 시각에서 이 안에 있을 때만 실행한다. 놓친 건은 알리고, 사용자가 누르면 다시 실행한다
 MONITOR_SECONDS = 60
 HEARTBEAT_SECONDS = 1800  # 외부 감시 신호 간격. healthchecks.io 쪽 주기는 이보다 길게 잡는다
 KEEP_DAYS = 14  # 스텝 로그와 캡처 보관 기간
@@ -40,6 +40,8 @@ DASHBOARD_POLL_SECONDS = 5
 DASHBOARD_REFRESH_SECONDS = 60
 LOG_DAYS = 3  # 기록 채널에 보여줄 날 수
 RESTARTED = "러너가 재시작되어 중단했습니다."
+MISSED_DAYS = 7  # 꺼져 있던 동안 놓친 건을 이만큼 전까지만 기록한다
+DOWN_SUMMARY = "러너가 꺼져 있어 실행하지 못했습니다."
 DISCONNECTED_HELP = (
     "폰이 켜져 있고 같은 Wi-Fi에 있는지, 개발자 옵션의 무선 디버깅이 켜져 있는지 확인해 주세요.\n"
     "폰을 재부팅했다면 무선 디버깅 스위치를 다시 켜야 합니다. 연결될 때까지 이 기기의 실행 건은 실패합니다."
@@ -254,6 +256,78 @@ class Runner:
             return f"`{run.task}` 지침서가 지금은 없어서 다시 실행할 수 없습니다."
         return self.run_now(run.task, run.device)
 
+    # ── 꺼져 있던 동안 놓친 건 ───────────────────────────────
+    def note_missed(self, since: datetime, now: datetime) -> list[Run]:
+        """since부터 지금까지 예정됐지만 실행 기록이 없는 건을 '러너 꺼짐' 실패로 남기고, 새로 남긴 것을 돌려준다.
+
+        같은 예정 건은 기록이 하나뿐이라 여러 번 불러도 다시 만들어지지 않는다.
+        """
+        start = max(since, now - timedelta(days=MISSED_DAYS))
+        made: list[Run] = []
+        day = start.date()
+        while day <= now.date():
+            for guide in self.guides.values():
+                if not guide.enabled:
+                    continue
+                for t in schedule.times_on(guide.schedule, day):
+                    if not (start < t <= now - DUE_WINDOW):  # 방금 지난 건은 주 루프가 실행한다
+                        continue
+                    for d in status.targets(guide, self.device_names()):
+                        run = self.store.create(
+                            guide.name, d, scheduled=t.strftime("%H:%M"), date=day.strftime("%Y-%m-%d"),
+                            state=st.FAILED, summary=DOWN_SUMMARY, failure=st.RUNNER_DOWN,
+                        )
+                        if run is not None:
+                            made.append(run)
+            day += timedelta(days=1)
+        return made
+
+    def missed_today(self, day: str) -> list[Run]:
+        """그날 놓친 건 중 다시 실행할 대상. 같은 작업·기기가 여러 번 놓쳤으면 마지막 것 하나만."""
+        latest: dict[tuple[str, str], Run] = {}
+        for run in self.store.on_date(day):
+            if run.failure == st.RUNNER_DOWN and run.attempt == 1 and run.scheduled:
+                key = (run.task, run.device)
+                if key not in latest or run.scheduled > latest[key].scheduled:
+                    latest[key] = run
+        return sorted(latest.values(), key=lambda r: (r.scheduled, r.task, r.device))
+
+    def retry_missed(self, anchor_id: int) -> str:
+        """놓친 건 알림의 버튼: 오늘 놓친 건을 다시 실행한다. 원래 예정 건에 재시도로 이어 붙인다."""
+        anchor = self.store.get(anchor_id)
+        if anchor is None:
+            return "그 알림의 기록이 없습니다."
+        if anchor.date != st.now().strftime("%Y-%m-%d"):
+            return f"{anchor.date}의 건이라 다시 실행하지 않습니다. 필요하면 `/run`을 써 주세요."
+        lines = []
+        for run in self.missed_today(anchor.date):
+            guide = self.guides.get(run.task)
+            if guide is None:
+                lines.append(f"🚫 {run.label}: 지침서가 지금은 없습니다.")
+            elif run.device not in self._devices:
+                lines.append(f"🚫 {run.label}: 기기가 지금은 목록에 없습니다.")
+            elif self.store.retry_of(run.id) is not None:
+                lines.append(f"🚫 {run.label}: 이미 다시 실행했습니다.")
+            elif (busy := self.store.find_open(run.task, run.device)) is not None:
+                lines.append(f"🚫 {run.label}: 이미 {busy.state} 상태인 실행 건이 있어 시작하지 않았습니다.")
+            else:
+                retry = self.store.create(run.task, run.device, retry_of=run)
+                if retry is not None:
+                    self.ex.submit(retry, guide)
+                    lines.append(f"▶ {run.label} ({run.scheduled} 예정 건): 실행을 시작합니다.")
+        return "\n".join(lines) or "다시 실행할 건이 없습니다."
+
+    async def _report_missed(self) -> None:
+        now = st.now()
+        since = self.store.last_alive()
+        self.store.set_alive(now)
+        if since is None:  # 처음 켠 것
+            return
+        missed = self.note_missed(since, now)
+        if missed:
+            again = self.missed_today(now.strftime("%Y-%m-%d"))
+            await self.bot.send_missed(cards.missed(since, now, missed, again), again[0].id if again else None)
+
     def status_cards(self, heading: str | None = None, live: bool = False):
         """현황 카드. 현황판, /status, 일일 보고, 시작 메시지가 모두 이것을 쓴다."""
         now = st.now()
@@ -416,6 +490,7 @@ class Runner:
                     status.expected(now.date(), list(self.guides.values()), self.device_names()),
                 )
                 self._launch_due(now)
+                self.store.set_alive(now)  # 꺼졌다 켜졌을 때 어디서부터 놓쳤는지 알기 위해
                 await self._daily_report(now)
                 self._clean_old_logs(now)
                 self._beat()  # 주 루프가 한 바퀴를 무사히 돌았을 때만 신호를 보낸다
@@ -450,6 +525,10 @@ class Runner:
             f"기기 {connected}/{len(self._devices)}대 연결 · 작업 {len(self.guides)}개",
             cards.GREEN,
         )
+        try:
+            await self._report_missed()
+        except Exception:  # noqa: BLE001 - 이것 때문에 러너가 못 켜지면 안 된다
+            log.exception("놓친 실행 건 확인 오류")
         asyncio.create_task(self._main_loop())
         asyncio.create_task(self._monitor_loop())
         asyncio.create_task(self._dashboard_loop())

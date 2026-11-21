@@ -72,6 +72,8 @@ def _one(run: Run) -> str:
     icon = _ICON[run.state]
     if run.state == st.SUCCESS:
         return f"{icon} {_hm(run.ended_at)}"
+    if run.failure == st.RUNNER_DOWN:  # 실행한 적이 없으므로 끝난 시각이 의미 없다
+        return "⚠️ 실행 안 됨"
     if run.state == st.FAILED:
         return f"{icon} {_hm(run.ended_at)} 실패"
     if run.state == st.STOPPED:
@@ -86,7 +88,9 @@ def _one(run: Run) -> str:
 def _chain(runs: list[Run]) -> tuple[str, str]:
     """한 예정 건과 그 자동 재시도들을 한 줄로. (글, 종류)"""
     runs = sorted(runs, key=lambda r: r.attempt)
-    return " → 재시도 ".join(_one(r) for r in runs), _KIND.get(runs[-1].state, ACTIVE)
+    last = runs[-1]
+    kind = MISSED if last.failure == st.RUNNER_DOWN else _KIND.get(last.state, ACTIVE)
+    return " → 재시도 ".join(_one(r) for r in runs), kind
 
 
 def expected(day: date, guides: list[Guide], devices: list[str]) -> list[tuple[str, str, str]]:

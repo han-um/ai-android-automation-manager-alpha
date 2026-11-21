@@ -40,6 +40,36 @@ def _field(embed: discord.Embed, name: str, value: str, inline: bool = False) ->
         embed.add_field(name=name, value=clip(value, 1000), inline=inline)
 
 
+MISSED_LINES = 15  # 놓친 건 알림에 나열할 최대 줄 수
+
+
+def _span(a: datetime, b: datetime) -> str:
+    minutes = int((b - a).total_seconds() // 60)
+    days, hours, mins = minutes // 1440, minutes % 1440 // 60, minutes % 60
+    parts = [f"{days}일" if days else "", f"{hours}시간" if hours else "", f"{mins}분" if mins or minutes < 60 else ""]
+    return " ".join(p for p in parts if p)
+
+
+def missed(since: datetime, now: datetime, runs: list[Run], again: list[Run]) -> discord.Embed:
+    """러너가 꺼져 있던 동안 놓친 건의 요약. again은 버튼을 누르면 다시 실행할 오늘의 건."""
+    embed = card(
+        f"⚠️ 러너가 꺼져 있던 동안 놓친 실행 {len(runs)}건",
+        f"꺼져 있던 시간: {since:%m/%d %H:%M} ~ {now:%m/%d %H:%M} ({_span(since, now)})\n"
+        "모두 실행하지 못한 것으로 기록했습니다.",
+        ORANGE,
+    )
+    lines = [f"{r.date[5:7]}/{r.date[8:10]} {r.scheduled}  {r.task} / {r.device}" for r in runs]
+    if len(lines) > MISSED_LINES:
+        lines = lines[:MISSED_LINES] + [f"… 외 {len(runs) - MISSED_LINES}건"]
+    _field(embed, "놓친 건", "\n".join(lines))
+    if again:
+        _field(embed, "버튼을 누르면 다시 실행할 건 (오늘 것만)",
+               "\n".join(f"{r.scheduled}  {r.task} / {r.device}" for r in again[:MISSED_LINES]))
+    else:
+        _field(embed, "다시 실행", "오늘 놓친 건이 없어 다시 실행할 것이 없습니다. 필요하면 `/run`을 써 주세요.")
+    return embed
+
+
 def _took(run: Run) -> str:
     if not run.started_at or not run.ended_at:
         return ""

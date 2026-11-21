@@ -59,7 +59,14 @@ CREATE TABLE IF NOT EXISTS expected (
     hm      TEXT NOT NULL,
     PRIMARY KEY (date, task, device, hm)
 );
+-- 러너 자신의 상태 (마지막으로 살아 있던 시각 등)
+CREATE TABLE IF NOT EXISTS meta (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
 """
+
+RUNNER_DOWN = "러너 꺼짐"  # 실패 종류: 러너가 꺼져 있어 예정 시각에 실행하지 못한 건
 
 
 @dataclass
@@ -122,6 +129,8 @@ class Store:
         retry_of: Run | None = None,
         not_before: datetime | None = None,
         state: str = WAITING,
+        summary: str = "",
+        failure: str | None = None,
     ) -> Run | None:
         """실행 건을 만든다. 같은 예정 건이 이미 있으면 만들지 않고 None."""
         t = now()
@@ -133,9 +142,9 @@ class Store:
             with self._lock, self._db:
                 cur = self._db.execute(
                     "INSERT INTO runs (task, device, date, scheduled, attempt, retry_of, state, not_before,"
-                    " created_at, ended_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    " created_at, ended_at, summary, failure) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (task, device, date, scheduled, attempt, retry_of.id if retry_of else None, state,
-                     _iso(not_before), _iso(t), _iso(t) if state in END_STATES else None),
+                     _iso(not_before), _iso(t), _iso(t) if state in END_STATES else None, summary, failure),
                 )
         except sqlite3.IntegrityError:
             return None
@@ -192,6 +201,16 @@ class Store:
         with self._lock:
             rows = self._db.execute("SELECT task, device, hm FROM expected WHERE date = ?", (date,)).fetchall()
         return [(r["task"], r["device"], r["hm"]) for r in rows]
+
+    def set_alive(self, t: datetime) -> None:
+        """러너가 이 시각에 살아 있었다고 적어 둔다."""
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO meta VALUES ('alive', ?)", (_iso(t),))
+
+    def last_alive(self) -> datetime | None:
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key = 'alive'").fetchone()
+        return datetime.fromisoformat(row["value"]) if row else None
 
     def link_message(self, message_id: int, run_id: int) -> None:
         with self._lock, self._db:

@@ -36,6 +36,7 @@ _BUTTONS = {
     "redo": ("재시도", discord.ButtonStyle.primary),
     "stop": ("중단", discord.ButtonStyle.danger),
     "retry": ("재시도", discord.ButtonStyle.primary),  # 실패 알림의 재시도: 새 실행 건을 만든다
+    "missed": ("오늘 놓친 건 다시 실행", discord.ButtonStyle.primary),  # 번호는 놓친 건 중 하나 (날짜를 아는 데 쓴다)
 }
 
 
@@ -138,6 +139,10 @@ class Bot(discord.Client):
         else:
             await self.alert(embed, shot, None, run.id)
 
+    async def send_missed(self, embed: discord.Embed, anchor_id: int | None) -> None:
+        """러너가 꺼져 있던 동안 놓친 건의 요약. 오늘 놓친 건이 있으면 다시 실행 버튼을 단다."""
+        await self.alert(embed, view=_view(anchor_id, "missed") if anchor_id is not None else None)
+
     async def send_approval(self, run: Run, request: approval.Request, run_dir: Path) -> None:
         shot = run_dir / request.screenshot if request.screenshot and (run_dir / request.screenshot).exists() else None
         embed = cards.approval_request(run, request, self.runner.approval_minutes(run.task), shot is not None)
@@ -202,8 +207,8 @@ class Bot(discord.Client):
         if not self._allowed(interaction.user):
             await interaction.response.send_message(NOT_OWNER, ephemeral=True)
             return
-        if action == "retry":
-            text = self.runner.retry_failed(run_id)
+        if action in ("retry", "missed"):
+            text = self.runner.retry_failed(run_id) if action == "retry" else self.runner.retry_missed(run_id)
             await interaction.response.edit_message(view=None)
             await interaction.followup.send(embed=cards.card("재시도", text))
             return
