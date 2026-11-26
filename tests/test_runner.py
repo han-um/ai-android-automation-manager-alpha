@@ -171,6 +171,34 @@ def test_run_now_refuses_duplicates_and_unknown_names(r):
     run(main())
 
 
+def test_pairing_a_known_name_again_keeps_the_device_list(r, monkeypatch):
+    class Adb:
+        serial = "S1"
+
+        def pair(self, pair_address, code):
+            return True, "Successfully paired"
+
+        def connect(self, address):
+            return self.serial
+
+    added = []
+    monkeypatch.setattr(runner_mod, "load_devices", lambda: {"폰": "S1", "a": FAKE})
+    monkeypatch.setattr(runner_mod, "add_device", lambda name, serial: added.append(name))
+    r.adb = Adb()
+
+    async def main():
+        r._devices = runner_mod.load_devices()
+        args = ("10.0.0.5:40001", "123456", "10.0.0.5:40000")
+        assert "다시 페어링했습니다" in await r.pair("폰", *args)
+        assert r.device_state["폰"] is True
+        assert "가짜 기기" in await r.pair("a", *args)
+        r.adb.serial = "S2"  # 같은 이름으로 다른 폰을 페어링하면 목록을 바꾸지 않는다
+        assert "등록된 기기가 아닙니다" in await r.pair("폰", *args)
+        assert added == [] and r._devices["폰"] == "S1"
+
+    run(main())
+
+
 def test_skip_marks_only_the_rest_of_today(r, monkeypatch):
     async def main():
         await r._load_devices()

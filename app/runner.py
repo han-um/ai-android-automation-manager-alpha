@@ -390,14 +390,21 @@ class Runner:
             return "주소는 `192.168.0.15:37123`처럼 IP와 포트로 적어야 합니다."
         if not _CODE.match(code):
             return "페어링 코드는 숫자 6자리입니다."
-        if name in self._devices:
-            return f"`{name}`이라는 기기가 이미 있습니다. 다른 이름을 써 주세요."
+        known = self._devices.get(name)  # 이미 있는 이름이면 같은 기기를 다시 페어링하는 것이다
+        if known == FAKE:
+            return f"`{name}`은 연습용 가짜 기기 이름입니다. 다른 이름을 써 주세요."
         ok, out = await asyncio.to_thread(self.adb.pair, pair_address, code)
         if not ok:
             return f"페어링에 실패했습니다. 코드와 주소가 맞는지, 폰의 페어링 창이 아직 열려 있는지 확인해 주세요.\n`{out[:200]}`"
         serial = await asyncio.to_thread(self.adb.connect, address)
         if not serial:
             return "페어링은 됐지만 연결에 실패했습니다. 무선 디버깅 화면 위쪽의 주소(연결주소)가 맞는지 확인해 주세요."
+        if known:
+            if serial != known:
+                return (f"페어링은 됐지만 `{name}`으로 등록된 기기가 아닙니다. (등록된 고유번호 {known}, 지금 연결된 기기 {serial})\n"
+                        "기기 목록은 바꾸지 않았습니다. 새 기기라면 다른 이름으로 등록해 주세요.")
+            self.device_state[name] = True
+            return f"✅ `{name}` 기기를 다시 페어링했습니다. 기기 목록과 지침서, 기록은 그대로입니다."
         try:
             add_device(name, serial)
         except ConfigError as e:
