@@ -16,3 +16,15 @@ def acquire(name: str) -> bool:
         return False
     _held.append(handle)
     return True
+
+
+def held(name: str) -> bool:
+    """누군가 이 잠금을 쥐고 있으면 True. 잠금을 얻지는 않는다."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenMutexW(0x00100000, False, f"Global\\{name}")  # SYNCHRONIZE
+    if not handle:
+        return False
+    kernel32.CloseHandle(handle)
+    return True
