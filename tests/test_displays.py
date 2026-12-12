@@ -1,8 +1,8 @@
 """외부 모니터(DeX)가 연결된 기기: 폰 화면의 것만 읽고, 폰 화면의 맨 앞 앱만 센다."""
 import pytest
 
-from app import screen
-from app.device import DeviceError, _check_package, focused_app
+from phone import screen
+from phone.device import DeviceError, _check_package, focused_app
 
 BOTH = (
     '<hierarchy rotation="0">'

@@ -4,7 +4,7 @@ from datetime import date
 from app import cards, status
 from app import store as st
 from app.status import DeviceView, Row
-from app.approval import Request
+from phone.approval import Request
 from app.store import Store
 
 

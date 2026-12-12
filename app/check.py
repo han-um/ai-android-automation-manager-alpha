@@ -13,7 +13,7 @@ import urllib.request
 
 from . import guides as guides_mod
 from . import schedule
-from .adb import Adb
+from phone.adb import Adb
 from .config import CONFIG_FILE, DEVICES_FILE, FAKE, ConfigError, load_devices, load_settings
 from .guides import COMMON_FILE, GuideError
 

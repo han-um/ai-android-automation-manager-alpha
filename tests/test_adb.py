@@ -1,8 +1,8 @@
 """기기 주소 찾기: 자동 발견(mDNS)이 끊겨도 마지막 주소(ip:port)로 다시 붙는다."""
 import json
 
-from app import adb as adb_mod
-from app.adb import Adb
+from phone import adb as adb_mod
+from phone.adb import Adb
 
 SERIAL = "SER123"
 MDNS_NAME = f"adb-{SERIAL}-abc._adb-tls-connect._tcp"

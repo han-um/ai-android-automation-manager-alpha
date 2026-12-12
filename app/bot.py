@@ -15,12 +15,13 @@ from typing import TYPE_CHECKING
 import discord
 from discord import app_commands
 
-from . import approval, cards
+from phone import approval
+from . import cards
 from . import store as st
 from .cards import USER_STOP
 from .config import Settings
 from .executor import FINAL_SHOT, FINAL_TEXT
-from .steplog import read_steps
+from phone.steplog import read_steps
 from .store import Run
 
 if TYPE_CHECKING:

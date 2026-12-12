@@ -8,7 +8,8 @@ from datetime import date, datetime
 
 import discord
 
-from . import approval, schedule, status
+from phone import approval
+from . import schedule, status
 from . import store as st
 from .store import Run
 

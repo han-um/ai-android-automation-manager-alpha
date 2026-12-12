@@ -1,11 +1,11 @@
 """가짜 기기로 폰 조작 도구와 스텝 로그를 시험한다. 실행: .venv\\Scripts\\python -m pytest"""
 import json
 
-from app import phone_tools, screen
-from app.approval import PROCEED, RETRY, TEXT, Response
-from app.device import FakeDevice
-from app.phone_tools import PhoneTools
-from app.steplog import StepLog, read_steps
+from phone import phone_tools, screen
+from phone.approval import PROCEED, RETRY, TEXT, Response
+from phone.device import FakeDevice
+from phone.phone_tools import PhoneTools
+from phone.steplog import StepLog, read_steps
 
 
 def make(tmp_path, monkeypatch, **kw):
@@ -143,7 +143,7 @@ def test_type_wait_and_report(tmp_path, monkeypatch):
 def test_black_capture_returns_text_instead_of_image(tmp_path, monkeypatch):
     from PIL import Image
 
-    from app.device import _png
+    from phone.device import _png
 
     t = make(tmp_path, monkeypatch)
     monkeypatch.setattr(t.device, "screenshot", lambda: _png(Image.new("RGB", (72, 128), (0, 0, 0))))

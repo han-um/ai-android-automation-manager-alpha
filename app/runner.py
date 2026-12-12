@@ -16,12 +16,13 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import guides as guides_mod
-from . import cards, schedule, single, status, steplog
+from phone import steplog
+from . import cards, schedule, single, status
 from . import store as st
-from .adb import Adb
-from .adb import available as adb_available
+from phone.adb import Adb
+from phone.adb import available as adb_available
 from .agent import LOGIN, kill_leftover
-from .approval import Request
+from phone.approval import Request
 from .bot import Bot
 from .cards import USER_STOP
 from .config import FAKE, ConfigError, Settings, add_device, load_devices, load_settings

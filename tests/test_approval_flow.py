@@ -3,11 +3,12 @@ import asyncio
 from dataclasses import asdict
 from pathlib import Path
 
-from app import approval, executor
+from phone import approval
+from app import executor
 from app import store as st
-from app.adb import Adb
+from phone.adb import Adb
 from app.agent import Outcome
-from app.approval import PROCEED, RETRY, TEXT, Request, Response
+from phone.approval import PROCEED, RETRY, TEXT, Request, Response
 from app.config import FAKE, Settings
 from app.executor import Executor
 from app.guides import Guide

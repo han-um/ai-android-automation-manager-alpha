@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from app import store as st
-from app.adb import Adb
+from phone.adb import Adb
 from app.agent import Outcome
 from app.config import FAKE, Settings
 from app.executor import NOT_CONNECTED, PLATFORM_ERROR, Executor

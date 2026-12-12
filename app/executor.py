@@ -12,15 +12,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import approval, screen
+from phone import approval, screen
 from . import store as st
-from .adb import Adb
-from .phone_tools import is_black
-from .steplog import StepLog
+from phone.adb import Adb
+from phone.phone_tools import is_black
+from phone.steplog import StepLog
 from .agent import Outcome, run_agent
 from .config import FAKE, Settings
 from .guides import Guide, load_common
-from .mcp_server import open_device
+from phone.mcp_server import open_device
 from .store import Run, Store
 
 log = logging.getLogger(__name__)

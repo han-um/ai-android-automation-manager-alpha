@@ -17,8 +17,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import approval
-from .phone_tools import RESULT_FILE
+from phone import approval
+from phone.phone_tools import RESULT_FILE
 
 REPO = Path(__file__).resolve().parent.parent
 RULES_FILE = Path(__file__).with_name("platform_rules.md")
@@ -59,7 +59,7 @@ def _write_mcp_config(run_dir: Path, device_spec: str, approval_texts: list[str]
         "mcpServers": {
             SERVER_NAME: {
                 "command": sys.executable,
-                "args": ["-m", "app.mcp_server"],
+                "args": ["-m", "phone.mcp_server"],
                 "env": {
                     "PHONE_DEVICE": device_spec,
                     "PHONE_RUN_DIR": str(run_dir),
