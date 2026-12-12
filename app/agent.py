@@ -19,9 +19,11 @@ from pathlib import Path
 
 from phone import approval
 from phone.phone_tools import RESULT_FILE
+from phone.rules import RULES_FILE as PHONE_RULES_FILE
 
 REPO = Path(__file__).resolve().parent.parent
-RULES_FILE = Path(__file__).with_name("platform_rules.md")
+RULES_FILE = Path(__file__).with_name("agent_rules.md")
+SYSTEM_PROMPT_FILE = "system_prompt.md"
 STREAM_FILE = "agent.jsonl"
 PID_FILE = "agent.pid"
 SERVER_NAME = "phone"
@@ -76,7 +78,18 @@ def _write_mcp_config(run_dir: Path, device_spec: str, approval_texts: list[str]
     return path
 
 
-def _command(claude: str, mcp_config: Path, model: str) -> list[str]:
+def system_prompt() -> str:
+    """실행용 에이전트의 규칙. 폰 조작 규칙은 대화용 도구 서버와 같은 글(phone/rules.md)을 끼워 넣는다."""
+    return RULES_FILE.read_text(encoding="utf-8").replace("{phone_rules}", PHONE_RULES_FILE.read_text(encoding="utf-8").strip())
+
+
+def _write_system_prompt(run_dir: Path) -> Path:
+    path = run_dir / SYSTEM_PROMPT_FILE
+    path.write_text(system_prompt(), encoding="utf-8")
+    return path
+
+
+def _command(claude: str, mcp_config: Path, model: str, rules: Path) -> list[str]:
     return [
         claude, "-p",
         "--output-format", "stream-json", "--verbose",
@@ -87,7 +100,7 @@ def _command(claude: str, mcp_config: Path, model: str) -> list[str]:
         "--allowedTools", f"mcp__{SERVER_NAME}__*",
         "--permission-prompts", "none",
         "--no-session-persistence",
-        "--system-prompt-file", str(RULES_FILE),
+        "--system-prompt-file", str(rules),
     ]
 
 
@@ -157,7 +170,7 @@ async def run_agent(
     if not exe:
         return Outcome(False, "Claude Code(claude 명령)를 찾을 수 없습니다.", failure="실행 불가")
 
-    cmd = _command(exe, _write_mcp_config(run_dir, device_spec, approval_texts), model)
+    cmd = _command(exe, _write_mcp_config(run_dir, device_spec, approval_texts), model, _write_system_prompt(run_dir))
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdin=asyncio.subprocess.PIPE,

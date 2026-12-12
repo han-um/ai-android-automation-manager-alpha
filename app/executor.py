@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from phone import approval, screen
+from phone import lock as device_lock
 from . import store as st
 from phone.adb import Adb
 from phone.phone_tools import is_black
@@ -29,6 +30,7 @@ NOT_CONNECTED = "기기 연결 안 됨"
 PLATFORM_ERROR = "플랫폼 오류"
 
 APPROVAL_POLL_SECONDS = 1.0
+CLAIM_POLL_SECONDS = 5.0  # 대화가 기기를 쓰는 중일 때 다시 확인하는 간격
 
 OnEnd = Callable[[Run, Run | None], Awaitable[None]]  # (끝난 실행 건, 예약된 자동 재시도 또는 None)
 OnApproval = Callable[[Run, approval.Request, Path], Awaitable[None]]  # (실행 건, 요청, 실행 건 폴더)
@@ -145,12 +147,27 @@ class Executor:
             if delay > 0:
                 await asyncio.sleep(delay)
         lock = self._locks.setdefault(run.device, asyncio.Lock())
-        async with lock, self._slots:
+        async with lock:
+            try:
+                await self._claim_device(run)
+                async with self._slots:
+                    current = self.store.get(run.id)
+                    if current is None or current.state != st.WAITING:
+                        return None
+                    self.store.set_state(run.id, st.RUNNING)
+                    return await self._run_on_device(run, guide)
+            finally:
+                device_lock.release(self.settings.data_dir, run.device)
+
+    async def _claim_device(self, run: Run) -> None:
+        """기기 잠금을 얻는다. 대화가 이 기기를 쓰는 중이면 놓을 때까지 대기 상태로 기다린다."""
+        while True:
             current = self.store.get(run.id)
             if current is None or current.state != st.WAITING:
-                return None
-            self.store.set_state(run.id, st.RUNNING)
-            return await self._run_on_device(run, guide)
+                return  # 기다리는 동안 건너뜀 등으로 끝났다
+            if device_lock.acquire(self.settings.data_dir, run.device, device_lock.RUNNER, run.task) is None:
+                return
+            await asyncio.sleep(CLAIM_POLL_SECONDS)
 
     async def _run_on_device(self, run: Run, guide: Guide) -> Outcome:
         spec = await self._spec(run.device)

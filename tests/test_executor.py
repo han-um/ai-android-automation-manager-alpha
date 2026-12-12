@@ -39,7 +39,7 @@ def test_devices_run_in_parallel_but_one_device_runs_one_at_a_time(tmp_path):
 
     async def agent(**kw):
         start = time.monotonic()
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.4)
         spans.setdefault(kw["device_name"], []).append((start, time.monotonic()))
         return Outcome(True, "ok")
 
@@ -56,7 +56,7 @@ def test_devices_run_in_parallel_but_one_device_runs_one_at_a_time(tmp_path):
     (a1, a2), b, c = sorted(spans["a"]), spans["b"][0], spans["c"][0]
     assert a2[0] >= a1[1]  # 같은 기기의 두 건은 겹치지 않는다
     assert b[0] < a1[1] and c[0] < a1[1]  # 다른 기기는 동시에 돈다
-    assert took < 0.75  # 순서대로 돌았다면 0.8초 이상
+    assert took < 1.4  # 순서대로 돌았다면 1.6초 이상
 
 
 def test_parallel_limit(tmp_path):
